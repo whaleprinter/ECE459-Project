@@ -1,0 +1,482 @@
+% !TEX program = xelatex
+\documentclass{beamer}
+\usetheme[garamond]{Roshan}
+\usepackage{tcolorbox}
+\tcbuselibrary{raster}
+\usepackage{multicol}
+\usepackage{graphicx}
+\usepackage{booktabs}  
+\usepackage{array} 
+\usepackage{tikz}  
+\usetikzlibrary{arrows.meta,calc}
+\setbeamercovered{transparent}
+
+% ---------------------------------------------------------------------
+%  Boxes, recolored with the website palette from the theme
+%  (Background, Text, Muted, Accent, Line, Link)
+% ---------------------------------------------------------------------
+\tcbset{
+  sitebox/.style = {arc=2pt, boxrule=0.5pt, left=6pt, right=6pt,
+                    top=4pt, bottom=4pt, coltext=Muted},
+  keybox/.style  = {sitebox, colback=Accent!5!Background, colframe=Accent!70!Background},
+  notebox/.style = {sitebox, colback=Line!40!Background,   colframe=Line},
+  textbox/.style = {sitebox, colback=Text!6!Background,    colframe=Text!60!Background},
+  linkbox/.style = {sitebox, colback=Text!6!Background,    colframe=Text!60!Background},
+}
+
+% Strength / weakness blocks (kept from the original deck)
+\setbeamercolor{block title strength}{bg=Text, fg=Background}
+\setbeamercolor{block body strength}{bg=Line!35!Background, fg=Muted}
+\newenvironment{strengthblock}[1]{%
+  \begin{beamerboxesrounded}[upper=block title strength,lower=block body strength]{#1}%
+}{%
+  \end{beamerboxesrounded}%
+}
+
+\setbeamercolor{block title weakness}{bg=Accent, fg=Background}
+\setbeamercolor{block body weakness}{bg=Line!35!Background, fg=Muted}
+\newenvironment{weaknessblock}[1]{%
+  \begin{beamerboxesrounded}[upper=block title weakness,lower=block body weakness]{#1}%
+}{%
+  \end{beamerboxesrounded}%
+}
+
+%Information to be included in the title page:
+\title[Final Project] %optional
+{Automatic Page Turner}
+\author{Amrita Ganeriwalla, Lalitha Pingali, \& Roshan Sundaram}
+\date{}
+
+
+\begin{document}
+
+\frame{\titlepage}
+
+
+% % Background
+% \begin{frame}
+%   \frametitle{Background}
+%   \begin{tcolorbox}[keybox]
+
+
+%   \end{tcolorbox}
+
+% \end{frame}
+
+
+
+\begin{frame}
+  \frametitle{Motivation}
+
+  \begin{tcolorbox}[notebox]
+    \begin{center}
+      Reading should be \textit{accessible to everyone}.
+    \end{center}
+
+
+    \begin{center}
+      Data ingestion should be \textit{efficient and non-destructive}.
+    \end{center}
+  \end{tcolorbox}
+
+  \vspace{3mm}
+
+  \begin{tcolorbox}[keybox]
+    \begin{center}
+      \vspace{3mm}
+      \textbf{Automatically} turn pages of a book without human input.
+      \vspace{3mm}
+    \end{center}
+  \end{tcolorbox}
+
+\end{frame}
+
+
+\begin{frame}
+  \frametitle{Page Turner}
+
+  \Large{\textbf{Place} book easily in the system.} \\
+  \vspace{3mm}
+  \Large{\textbf{Measure} size and thickness of book.} \\
+  \vspace{3mm}
+  \Large{\textbf{Detect} page edges and corners.} \\
+  \vspace{3mm}
+  \Large{\textbf{Turn} only one page without human interference.} \\
+  \vspace{3mm}
+  \Large{\textbf{View} the fresh page obstruction-free.} \\
+
+
+
+  \vspace{3mm}
+
+\end{frame}
+
+
+
+
+% % Framework
+% \begin{frame}
+%   \frametitle{System Design}
+
+%   \begin{tcolorbox}[keybox]
+%     \begin{center}
+%       \vspace{3mm}
+%       \textbf{Hardware and Software work together seamlessly.}
+%       \vspace{3mm}
+%     \end{center}
+%   \end{tcolorbox}
+
+
+%   % tcbraster instead of multicols so both boxes share one height
+%   {\small
+%   \begin{tcbraster}[raster columns=2, raster equal height, raster column skip=10pt]
+%     \begin{tcolorbox}[notebox]
+%       \begin{center}
+%         \textbf{Hardware}
+%       \end{center}
+%       \begin{itemize}
+%         \item Book dimension sensors.
+%         \item Paper grabber.
+%         \item Page turning arm.
+%         \item Servos, motors, microcontrollers.
+%       \end{itemize}
+%     \end{tcolorbox}
+%     \begin{tcolorbox}[notebox]
+%       \begin{center}
+%         \textbf{Software}
+%       \end{center}
+%       \begin{itemize}
+%         \item Prevent damage to book.
+%         \item Allow user to select speed.
+%         \item Process live sensor data.
+%         \item Intercompatible with other components.
+%       \end{itemize}
+%     \end{tcolorbox}
+%   \end{tcbraster}}
+
+% \end{frame}
+
+
+
+
+
+
+\begin{frame}
+  \frametitle{Hardware}
+
+  
+  \begin{exampleblock}{Book Detection System}
+    \begin{itemize}
+      \item Camera using computer vision to detect book boundaries.
+      \item Contact switches or laser distance sensor to measure page height/thickness.
+    \end{itemize}
+  \end{exampleblock}
+
+  \begin{exampleblock}{Page Turning Arm}
+    \begin{itemize}
+      \item Polar arm with rotational axis parallel to book spine.
+      \item Linear motion system that holds the suction assembly mounted to the arm. 
+      \item Suction assembly cantilevered from linear slide carriage. 
+    \end{itemize}
+  \end{exampleblock}
+
+
+
+\end{frame}
+
+\begin{frame}
+  \frametitle{Arm Concept}
+  Rendering of arm design from Fusion 360. Design not yet finalized.
+  \includegraphics[scale=0.15]{"Arm v1.jpeg"}
+
+\end{frame}
+
+
+\begin{frame} 
+  \frametitle{System Architecture}
+
+% =====================================================================
+%  fig_system.tex  --  Full hardware system architecture (TikZ)
+%  Canvas: 20 cm x ~11.6 cm.  Scale it with \resizebox / adjustbox.
+%  Preamble needs:  \usepackage{tikz}  \usetikzlibrary{arrows.meta,calc}
+%  Colors Text/Muted/Line/Background come from your theme if defined,
+%  otherwise the fallbacks below are used.
+% =====================================================================
+\providecolor{Text}{HTML}{1F2328}
+\providecolor{Muted}{HTML}{57606A}
+\providecolor{Line}{HTML}{C9CFD6}
+\providecolor{Background}{HTML}{FFFFFF}
+\definecolor{cCompute}{HTML}{3B5B92}
+\definecolor{cMCU}{HTML}{1F7A63}
+\definecolor{cDrive}{HTML}{B7791F}
+\definecolor{cMotor}{HTML}{555555}
+\definecolor{cAct}{HTML}{4C8B2B}
+\definecolor{cSens}{HTML}{7A4FA3}
+\definecolor{cPower}{HTML}{B23A48}
+
+
+\resizebox{100mm}{56mm}{
+\begin{tikzpicture}[
+    font={\fontsize{7.5}{8.8}\selectfont}, text=Text,
+    blk/.style   ={rounded corners=2pt, line width=0.6pt, align=center, inner sep=3pt},
+    compute/.style={blk, draw=cCompute, fill=cCompute!10},
+    mcu/.style   ={blk, draw=cMCU,   fill=cMCU!12},
+    drive/.style ={blk, draw=cDrive, fill=cDrive!20},
+    dgroup/.style={blk, draw=cDrive, fill=cDrive!6},
+    motor/.style ={blk, draw=cMotor, fill=cMotor!12},
+    act/.style   ={blk, draw=cAct,   fill=cAct!20},
+    agroup/.style={blk, draw=cAct,   fill=cAct!7},
+    sens/.style  ={blk, draw=cSens,  fill=cSens!22},
+    sgroup/.style={blk, draw=cSens,  fill=cSens!7},
+    power/.style ={blk, draw=cPower, fill=cPower!8},
+    note/.style  ={blk, align=left, draw=cDrive, fill=cDrive!10,
+                   font={\fontsize{7}{8.4}\selectfont}, inner sep=4pt},
+    sig/.style   ={-{Stealth[length=4pt,width=3pt]}, line width=0.7pt, draw=Muted},
+    bi/.style    ={{Stealth[length=4pt,width=3pt]}-{Stealth[length=4pt,width=3pt]},
+                   line width=0.7pt, draw=Muted},
+    pwr/.style   ={-{Stealth[length=4.5pt,width=4pt]}, line width=1.6pt, draw=cPower},
+    bus/.style   ={line width=1.6pt, draw=cPower},
+    lbl/.style   ={font={\fontsize{6}{7}\selectfont}, text=Muted, fill=Background, inner sep=1pt},
+    tag/.style   ={fill=cPower, text=white, font={\fontsize{5.5}{6}\selectfont\bfseries},
+                   rounded corners=1.2pt, inner sep=1.6pt, anchor=east}
+  ]
+  % \resizebox{5}{5}
+  % ---------------- Row A : compute, user interface, camera ----------------
+  \node[compute, minimum width=4.6cm, minimum height=1.5cm] (ui) at (2.3,10.3)
+    {\textbf{User interface}\\Turn button $\cdot$ Timer mode\\Status display};
+  \node[compute, minimum width=7.6cm, minimum height=1.5cm] (pi) at (10.0,10.3)
+  {\textbf{RPI Or Jetson}\\Main computer for processing and CV\\
+  Arm kinematics, toolpath planning\\Book size detection, error detection};
+  \node[compute, minimum width=4.6cm, minimum height=1.5cm] (cam) at (17.7,10.3)
+    {\textbf{Camera} \\CV: page edge / corner\\CSI or USB};
+  \draw[bi] (ui.east) -- (pi.west) node[midway, above, lbl] {GPIO / USB};
+  \draw[bi] (pi.east) -- (cam.west) node[midway, above, lbl] {CSI / USB};
+
+  % ---------------- Row B : microcontrollers, limit switches, sensors ----------------
+  \node[sens, minimum width=3.0cm, minimum height=1.7cm] (lim) at (1.5,7.8)
+    {\textbf{Limit switches} $\times$2\\Arm and slide homing};
+  \node[mcu, minimum width=7.6cm, minimum height=1.7cm] (mcu1) at (8.6,7.8)
+    {\textbf{MCU}\\Arduino Mega 2560 or similar\\STEP/DIR generation, homing,\\stall + limit switch handling};
+  % \node[mcu, minimum width=5.0cm, minimum height=1.7cm] (mcu2) at (12.7,7.8)
+  %   {\textbf{MCU 2: Actuators + sensors}\\STM32 / RP2350-class\\servo PWM, vacuum control,\\sensor sampling};
+
+  \node[sgroup, minimum width=3.7cm, minimum height=2.3cm] (sgrp) at (18.15,7.9) {};
+  \node[anchor=north, align=center] at (sgrp.north) {\textbf{Sensors} (type TBD)$^{\ast}$};
+  \node[sens, minimum width=1.55cm, minimum height=0.62cm, font={\fontsize{6.5}{7.2}\selectfont}] (s1) at (17.35,7.95)
+    {\textbf{Sensor 1}\\{\fontsize{5.2}{5.8}\selectfont stack height}};
+  \node[sens, minimum width=1.55cm, minimum height=0.62cm, font={\fontsize{6.5}{7.2}\selectfont}] (s2) at (18.95,7.95)
+    {\textbf{Sensor 2}\\{\fontsize{5.2}{5.8}\selectfont book width}};
+  \node[sens, minimum width=1.55cm, minimum height=0.62cm, font={\fontsize{6.5}{7.2}\selectfont}] (s3) at (17.35,7.15)
+    {\textbf{Sensor 3}\\{\fontsize{5.2}{5.8}\selectfont page lifted}};
+  \node[sens, minimum width=1.55cm, minimum height=0.62cm, font={\fontsize{6.5}{7.2}\selectfont}] (s4) at (18.95,7.15)
+    {\textbf{Sensor 4}\\{\fontsize{5.2}{5.8}\selectfont page edge}};
+
+  \draw[sig] (lim.east) -- (mcu1.west) node[midway, above, lbl] {GPIO};
+  \draw[sig] (sgrp.west |- mcu1.east) -- (mcu1.east)
+        node[midway, above, lbl, align=center] {GPIO\\I$^2$C\\ADC};
+
+  % Pi <-> MCUs
+  \draw[bi] (7.0,9.55) -- (7.0,8.65) node[midway, right, lbl] {USB serial};
+  % \draw[bi] (12.0,9.55) -- (12.0,8.65) node[midway, right, lbl] {USB serial};
+
+  % ---------------- Row C : driver bank, servos, vacuum ----------------
+  \node[dgroup, minimum width=9.6cm, minimum height=2.3cm] (bank) at (4.8,5.0) {};
+  \node[anchor=north, align=center] at (bank.north) {\textbf{Stepper drivers} (2$\times$ DRV8825)};
+  \node[drive, minimum width=2.8cm, minimum height=0.9cm] (d1) at (1.75,4.55) {\textbf{DRV8825 \#1}};
+  % \node[drive, minimum width=2.8cm, minimum height=0.9cm] (d2) at (4.80,4.55) {\textbf{DRV8825 \#2}};
+  \node[drive, minimum width=2.8cm, minimum height=0.9cm] (d3) at (7.85,4.55) {\textbf{DRV8825 \#2}};
+  \node[tag] at (bank.north east) {24 V};
+
+  \draw[sig] (6.2,6.95) -- (6.2,6.15) node[midway, left, lbl] {STEP $\cdot$ DIR $\cdot$ EN $\cdot$ UART};
+  \draw[sig] (7.2,6.15) -- (7.2,6.95) node[midway, right, lbl] {(stall)};
+
+  \node[agroup, minimum width=5.8cm, minimum height=2.3cm] (sv) at (13.1,5.0) {};
+  \node[anchor=north, align=center] at (sv.north) {\textbf{Servos} (proposed roles)};
+  \node[act, minimum width=1.7cm, minimum height=0.9cm] (sv1) at (11.2,4.55) {\textbf{Servo 1}\\left hold down};
+  \node[act, minimum width=1.7cm, minimum height=0.9cm] (sv2) at (13.1,4.55) {\textbf{Servo 2}\\suction cup tilt};
+  \node[act, minimum width=1.7cm, minimum height=0.9cm] (sv3) at (15.0,4.55) {\textbf{Servo 3}\\right hold down};
+  \node[tag] at (sv.north east) {6 V};
+  \draw[sig] (12.0,6.95) -- (12.0,6.15) node[midway, right, lbl] {PWM $\times$3};
+
+  \node[act, minimum width=3.7cm, minimum height=2.3cm] (vac) at (18.15,5.0)
+    {\textbf{Vacuum system}\\Vacuum pump for suction cup};
+  \node[tag] at (vac.north east) {12 V};
+  \draw[sig] (mcu1.east) -- (14.4,7.35) -- (14.4,6.5) -- (18.15,6.5) -- (vac.north);
+  \node[lbl, anchor=north] at (17.3,6.47) {PWM / valve};
+
+  % Power tags on compute / MCUs
+  \node[tag] at (pi.north east)   {5 V};
+  \node[tag] at (mcu1.north east) {5 V (USB)};
+  \node[tag] at (mcu1.north east) {5 V (USB)};
+
+  % ---------------- Row D : stepper motors + notes ----------------
+  \node[motor, minimum width=2.8cm, minimum height=1.6cm] (m1) at (1.75,2.6)
+    {\textbf{Stepper 1}\\Arm Rotation\\NEMA 17};
+  % \node[motor, minimum width=2.8cm, minimum height=1.6cm] (m2) at (4.80,2.6)
+  %   {\textbf{Stepper 2: J2}\\elbow\\NEMA 17, \#2267\\1.68 A, 0.36 N$\cdot$m};
+  \node[motor, minimum width=2.8cm, minimum height=1.6cm] (m3) at (7.85,2.6)
+    {\textbf{Stepper 2}\\Arm Linear Slide\\NEMA 17};
+  \draw[sig] (d1.south) -- (m1.north) node[midway, right, lbl] {};
+  % \draw[sig] (d2.south) -- (m2.north) node[midway, right, lbl] {coils A, B};
+  \draw[sig] (d3.south) -- (m3.north) node[midway, right, lbl] {};
+
+  \node[note, text width=9.4cm, anchor=north west] (n1) at (10.3,3.55)
+    {$^{\ast}$\textbf{We are still choosing sensor types based on our design.} Sensor 1--4 are placeholders in case we would like to add more. Some potential examples are listed.};
+  
+  % % ---------------- Row E : power distribution ----------------
+  % \node[power, minimum width=2.6cm, minimum height=0.85cm] (psu) at (1.3,0.45) {\textbf{24 V DC PSU}\\5 A};
+  % \node[power, minimum width=3.2cm, minimum height=0.85cm] (rly) at (5.0,0.45) {\textbf{Fuse + E-stop relay}\\switches 24 / 12 / 6 V};
+  % \node[power, minimum width=2.6cm, minimum height=0.85cm] (r24) at (8.7,0.45)  {\textbf{24 V bus}\\3$\times$ driver VM};
+  % \node[power, minimum width=2.6cm, minimum height=0.85cm] (r12) at (11.9,0.45) {\textbf{12 V buck}\\pump + valve};
+  % \node[power, minimum width=2.6cm, minimum height=0.85cm] (r6)  at (15.1,0.45) {\textbf{6 V buck}\\servos};
+  % \node[power, minimum width=3.0cm, minimum height=0.85cm] (r5)  at (18.5,0.45) {\textbf{5 V buck}, always on\\Pi + MCUs};
+
+  % \draw[pwr] (psu.east) -- (rly.west);
+  % \draw[bus] (rly.north) -- (5.0,1.2) -- (15.1,1.2);
+  % \draw[pwr] (8.7,1.2)  -- (r24.north);
+  % \draw[pwr] (11.9,1.2) -- (r12.north);
+  % \draw[pwr] (15.1,1.2) -- (r6.north);
+  % \draw[pwr] (psu.south) -- ++(0,-0.45) -| (r5.south)
+  %       node[pos=0.25, above, lbl] {always on (Pi can report an E-stop)};
+
+  % ---------------- Legend ----------------
+  % \draw[sig] (0.0,-1.35) -- (0.9,-1.35);
+  % \node[anchor=west, font={\fontsize{6.5}{7.5}\selectfont}, text=Muted] at (1.0,-1.35) {signal / data};
+  % \draw[pwr] (4.2,-1.35) -- (5.1,-1.35);
+  % \node[anchor=west, font={\fontsize{6.5}{7.5}\selectfont}, text=Muted] at (5.2,-1.35) {power path};
+  % \node[tag, anchor=west] at (8.3,-1.35) {12 V};
+  % \node[anchor=west, font={\fontsize{6.5}{7.5}\selectfont}, text=Muted] at (9.2,-1.35) {supply rail feeding that block};
+  % \node[draw=Muted, dashed, minimum width=0.9cm, minimum height=0.32cm, inner sep=0pt] at (14.4,-1.35) {};
+  % \node[anchor=west, font={\fontsize{6.5}{7.5}\selectfont}, text=Muted] at (15.0,-1.35) {optional / not in MVP};
+\end{tikzpicture}
+}
+
+\end{frame}
+
+
+
+
+
+\begin{frame}
+  \frametitle{Primary Specifications}
+  \begin{tcolorbox}[keybox]
+    \begin{center}
+      \textbf{Speed:} Turn one page in fewer than 10 seconds. 
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[keybox]
+    \begin{center}
+      \textbf{Size:} Hard-cover, H: 9-11 in, W: 7-8.5 in, thickness: 0.5-2 in.
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[keybox]
+    \begin{center}
+      \textbf{Reliability:} Turn exactly one page on $\geq 90\%$ of attempts.
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[keybox]
+    \begin{center}
+      \textbf{Damage:} No torn pages; $\leq$10\% of turns leave fold or smudge.
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[keybox]
+    \begin{center}
+      \textbf{Validation:} 20 pages each from 5 pre-selected books.
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[keybox]
+    \begin{center}
+      \textbf{Power:} system draws power from wall using a DC adapter.
+    \end{center}
+  \end{tcolorbox}
+\end{frame}
+
+
+
+
+\begin{frame}
+  \frametitle{Fault Tolerance}
+  \small
+  \begin{tcolorbox}[notebox]
+    \begin{center}
+      \textbf{No Page Lifted:} sensor sees no page stack height difference and retries turn.
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[notebox]
+    \begin{center}
+      \textbf{Multiple Pages Lifted:} sensor detects that page stack height has changed by more than usual amount. Arm does not finish turn and instead returns to initial position and retries turn. 
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[notebox]
+    \begin{center}
+      \textbf{Page Doesn't Cross Spine:} camera detects issue, system stops in place to prevent damage, user is informed. 
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[notebox]
+    \begin{center}
+        \textbf{Arm Jams or Hits Something:} any abnormal sensor reading stops the machine in place. User is informed. 
+    \end{center}
+  \end{tcolorbox}
+  \begin{tcolorbox}[notebox]
+    \begin{center}
+      \textbf{Book Moves Unintentionally:} machine pauses, tells user to reorient book, and continues.
+    \end{center}
+  \end{tcolorbox}
+
+\end{frame}
+
+
+
+
+% Requires \usepackage{booktabs} and \usepackage{array} in the preamble
+\begin{frame}[t]
+  \frametitle{Timeline}
+  \scriptsize
+  \renewcommand{\arraystretch}{1.15}
+  \begin{tabular}{@{}l p{0.28\textwidth} p{0.28\textwidth} p{0.28\textwidth}@{}}
+    \toprule
+    \textbf{Week of} & \textbf{Page Grabber} & \textbf{Arm} & \textbf{Software / Sensors} \\
+    \midrule
+    Sep 28 & Suction cup design & Arm design \newline Source books for testing & Jetson software installed and working \\
+    Oct 5  & Vacuum & Stepper motors connected & Control stepper from Jetson and MCU \\
+    Oct 12 & Contact switch & Book holder & Build CV size detection model \\
+    Oct 19 & & Book clamps & Implement arm kinematic equation \\
+    Oct 26 & Fans/suction to restrain paper & Book holddown servo & Implement arm toolpath \\
+    Nov 2  & & & Add limit switch for thickness sensing \\
+    Nov 9  & & & Control suction via software \\
+    Nov 16 & & & Interface panel \\
+    Nov 23 & & & \\
+    Nov 30 & \multicolumn{3}{l}{\textbf{Demo!}} \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+
+
+  % \begin{exampleblock}{Stage 1: Hardware Design and Prototyping (Oct)}
+  %   Design CAD model of the system, build mockups, order parts.
+  % \end{exampleblock}
+
+  % \begin{exampleblock}{Stage 2: Software Implementation (Oct/Nov)}
+  %   Interface with hardware, then implement page turning algorithm.
+  % \end{exampleblock}
+
+  % \begin{exampleblock}{Stage 3: Hardware and Software Fusion (Nov)}
+  %   System should detect and adapt to different book sizes.
+  % \end{exampleblock}
+
+  % \begin{exampleblock}{Stage 4: Testing and Optimization (Nov/Dec)}
+  %   Stress test system on various book types and sizes.
+  % \end{exampleblock}
+
+
+
+
+
+
+
+
+
+
+
+\end{document}

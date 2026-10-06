@@ -1,0 +1,323 @@
+% =====================================================================
+%  beamerthemeRoshan.sty
+%
+%  A quiet, content-first Beamer theme. Structure is inherited from the
+%  Duke theme (sidebar outer theme at width 0, circles inner theme,
+%  \Book font family, palette mapping, custom footline); colors, type
+%  and spacing come from roshan's website (style.css).
+%
+%  Usage:   \usetheme{Roshan}            % light, no slide numbers
+%           \usetheme[dark]{Roshan}      % the website's dark palette
+%           \usetheme[numbers]{Roshan}   % bring back slide numbers
+%           \usetheme[garamond]{Roshan}  % Apple Garamond for body
+%                                         % text, Instrument Serif for
+%                                         % titles and labels (also
+%                                         % accepted: applegaramond)
+%
+%  Compile with xelatex or lualatex. Needs Instrument Serif
+%  (free, Google Fonts: Regular + Italic). The garamond option uses
+%  Apple Garamond if it's installed, else EB Garamond, else falls back
+%  to Instrument Serif.
+% =====================================================================
+
+\newif\ifroshan@dark     \roshan@darkfalse
+\newif\ifroshan@numbers  \roshan@numbersfalse
+\newif\ifroshan@garamond \roshan@garamondfalse
+
+\DeclareOptionBeamer{compress}{\beamer@compresstrue}
+\DeclareOptionBeamer{dark}{\roshan@darktrue}
+\DeclareOptionBeamer{numbers}{\roshan@numberstrue}
+\DeclareOptionBeamer{garamond}{\roshan@garamondtrue}
+\DeclareOptionBeamer{applegaramond}{\roshan@garamondtrue}
+\ProcessOptionsBeamer
+
+\mode<presentation>
+\usepackage{etoolbox}
+\usepackage{xcolor}
+\usepackage{tikz}
+\useoutertheme[width=0pt]{sidebar}
+\useinnertheme{circles}
+\usefonttheme{serif}
+
+% ---------------------------------------------------------------------
+%  FONTS
+%  Instrument Serif everywhere by default, like the site, with the
+%  site's -0.01em letter spacing. The [garamond] option sets body text
+%  in a Garamond and keeps Instrument Serif (the \Book family) for
+%  titles, slide labels, block titles and \lead. Mono is the same
+%  either way.
+% ---------------------------------------------------------------------
+\ifboolexpr{bool {xetex} or bool {luatex}}{
+  \usepackage{fontspec}
+  \defaultfontfeatures{Ligatures=TeX}
+  % Instrument Serif: only Regular + Italic, so bold is synthetic
+  \newcommand\roshan@useinstrument{%
+    \setmainfont{Instrument Serif}[
+      LetterSpace    = -1,
+      BoldFont       = *,
+      BoldItalicFont = * Italic,
+      BoldFeatures       = {FakeBold=1.4},
+      BoldItalicFeatures = {FakeBold=1.4}]
+    \setsansfont{Instrument Serif}[LetterSpace=-1]
+    \newfontfamily\Book{Instrument Serif}[
+      LetterSpace    = -1,
+      BoldFont       = *,
+      BoldItalicFont = * Italic,
+      BoldFeatures       = {FakeBold=1.4},
+      BoldItalicFeatures = {FakeBold=1.4}]}
+  % Garamond for running text (real italic and bold weights; scaled up
+  % a little because its x-height is small), Instrument Serif kept for
+  % the display type: titles, slide labels, block titles, lead lines.
+  \newcommand\roshan@usegaramond[1]{%
+    \setmainfont{#1}[Scale=1.06]
+    \setsansfont{#1}[Scale=1.06]
+    \newfontfamily\Book{Instrument Serif}[
+      LetterSpace    = -1,
+      BoldFont       = *,
+      BoldItalicFont = * Italic,
+      BoldFeatures       = {FakeBold=1.4},
+      BoldItalicFeatures = {FakeBold=1.4}]}
+  \ifroshan@garamond
+    \IfFontExistsTF{Apple Garamond}
+      {\roshan@usegaramond{Apple Garamond}}
+      {\IfFontExistsTF{EB Garamond}
+        {\PackageWarning{beamerthemeRoshan}{Apple Garamond is not
+           installed; using EB Garamond}%
+         \roshan@usegaramond{EB Garamond}}
+        {\PackageWarning{beamerthemeRoshan}{No Garamond installed;
+           using Instrument Serif}%
+         \roshan@useinstrument}}
+  \else
+    \roshan@useinstrument
+  \fi
+  % Mono: JetBrains Mono if installed, else Latin Modern Mono loaded by
+  % file name (TeX Live's fonts aren't visible to macOS by family name)
+  \IfFontExistsTF{JetBrains Mono}
+    {\setmonofont{JetBrains Mono}[Scale=MatchLowercase]}
+    {\setmonofont{lmmono10-regular.otf}[
+       BoldFont=lmmonolt10-bold.otf, ItalicFont=lmmono10-italic.otf,
+       Scale=MatchLowercase]}
+  \setbeamerfont{title}{               family=\Book, size=\fontsize{30}{33}}
+  \setbeamerfont{subtitle}{            family=\Book, size=\large, shape=\itshape}
+  \setbeamerfont{author}{              family=\rmfamily, size=\normalsize}
+  \setbeamerfont{institute}{           family=\rmfamily, size=\small}
+  \setbeamerfont{date}{                family=\rmfamily, size=\small, shape=\itshape}
+  \setbeamerfont{section title}{       family=\Book, size=\LARGE}
+  \setbeamerfont{block title}{         family=\Book, size=\normalsize, shape=\itshape}
+  \setbeamerfont{block title alerted}{ family=\Book, size=\normalsize, shape=\itshape}
+  \setbeamerfont{frametitle}{          family=\Book, size=\small, shape=\itshape}
+  \setbeamerfont{framesubtitle}{       family=\Book, size=\small, shape=\itshape}
+  \setbeamerfont{caption}{             size=\footnotesize, shape=\itshape}
+  \setbeamerfont{caption name}{        family=\rmfamily}
+  \setbeamerfont{description item}{    family=\rmfamily, shape=\itshape}
+  \setbeamerfont{page number in head/foot}{size=\scriptsize}
+  \setbeamerfont{lead}{                family=\Book, size=\fontsize{22}{25}}
+}{
+  \PackageWarning{beamerthemeRoshan}{Compile with xelatex or lualatex
+    to get Instrument Serif. Falling back to default fonts}
+  \setbeamerfont{lead}{size=\Large}
+}
+
+% The site sets 20px text at line-height 1.7-1.8; on slides a looser
+% leading than LaTeX's default keeps that airy feel.
+\linespread{1.12}
+
+% ---------------------------------------------------------------------
+%  COLORS
+%  Website tokens (style.css :root). Names match the CSS variables.
+% ---------------------------------------------------------------------
+\ifroshan@dark
+  \definecolor{Background}{HTML}{241420}
+  \definecolor{Text}{HTML}{ECDFC8}
+  \definecolor{Muted}{HTML}{CABAA0}
+  \definecolor{Accent}{HTML}{D3A15C}
+  \definecolor{Line}{HTML}{4A3345}
+  \definecolor{Link}{HTML}{CBB9E8}
+\else
+  \definecolor{Background}{HTML}{F6EFE1}
+  \definecolor{Text}{HTML}{5E331A}
+  \definecolor{Muted}{HTML}{3F3429}
+  \definecolor{Accent}{HTML}{A12D10}
+  \definecolor{Line}{HTML}{D8CFC2}
+  \definecolor{Link}{HTML}{0F0156}
+\fi
+% A softer tone for labels, captions and dates
+\colorlet{Faint}{Muted!60!Background}
+
+%% Official Duke colors and their recommended companions (PMS =
+%% Pantone Matching System), kept from the Duke theme so older decks
+%% that reference them still compile. The theme itself never uses them.
+\definecolor{Duke Blue}{HTML}{001A57}
+\definecolor{Blue Devil Blue}{HTML}{0736A4}
+\definecolor{PMS Black 3}{HTML}{262626}
+\definecolor{PMS Cool Gray 3}{HTML}{E5E5E5}
+\definecolor{PMS Cool Gray 11}{HTML}{666666}
+\definecolor{PMS Cool Gray 7}{HTML}{B5B5B5}
+\definecolor{Light Gray}{HTML}{F5F5F5}
+\definecolor{PMS 294}{HTML}{003366}
+\definecolor{PMS 3015}{HTML}{235F9C}
+\definecolor{PMS 3005}{HTML}{0680CD}
+\definecolor{PMS 166}{HTML}{D75404}
+\definecolor{PMS 1805}{HTML}{CC3300}
+\definecolor{PMS 157}{HTML}{F09905}
+
+% Global palette: no filled bars anywhere, everything sits on paper
+\setbeamercolor*{sidebar}{parent=palette primary}
+\setbeamercolor*{palette primary}{fg=Accent, bg=Background}
+\setbeamercolor*{palette secondary}{fg=Text, bg=Background}
+\setbeamercolor*{palette tertiary}{fg=Muted, bg=Background}
+\setbeamercolor*{palette quaternary}{fg=Faint, bg=Background}
+\setbeamercolor*{palette sidebar primary}{fg=Accent, bg=Background}
+\setbeamercolor*{palette sidebar secondary}{fg=Text, bg=Background}
+\setbeamercolor*{palette sidebar tertiary}{fg=Muted, bg=Background}
+\setbeamercolor*{palette sidebar quaternary}{fg=Faint, bg=Background}
+
+% Specific elements
+\setbeamercolor{normal text}{fg=Muted, bg=Background}
+\setbeamercolor{structure}{fg=Accent}
+\setbeamercolor*{item}{fg=Accent}
+\setbeamercolor*{subitem}{fg=Faint}
+\setbeamercolor*{frametitle}{fg=Faint, bg=}
+\setbeamercolor*{framesubtitle}{fg=Faint, bg=}
+\setbeamercolor*{title}{fg=Accent}
+\setbeamercolor*{subtitle}{fg=Text}
+\setbeamercolor*{author}{fg=Muted}
+\setbeamercolor*{institute}{fg=Faint}
+\setbeamercolor*{date}{fg=Faint}
+\setbeamercolor*{lead}{fg=Accent}
+\setbeamercolor{alerted text}{fg=Accent}
+\setbeamercolor{example text}{fg=Text}
+\setbeamercolor{block title}{fg=Accent, bg=}
+\setbeamercolor{block body}{fg=Muted, bg=}
+\setbeamercolor{block title alerted}{fg=Accent, bg=}
+\setbeamercolor{block body alerted}{fg=Muted, bg=}
+\setbeamercolor{caption}{fg=Faint}
+\setbeamercolor{caption name}{fg=Faint}
+\hypersetup{colorlinks=true, linkcolor=Link, urlcolor=Link, citecolor=Link}
+
+% ---------------------------------------------------------------------
+%  LAYOUT
+%  Wide margins; the site keeps content in a narrow column with a lot
+%  of air around it.
+% ---------------------------------------------------------------------
+\setbeamersize{text margin left=1.5cm, text margin right=1.5cm}
+
+% remove navigation buttons
+\setbeamertemplate{navigation symbols}{}
+
+% Frame title: a small italic label in the corner, not a heading.
+% Placed in the sidebar theme's header band, like the Duke theme.
+\defbeamertemplate*{frametitle}{roshan}{%
+  \nointerlineskip%
+  \vskip-\beamer@headheight%
+  \vbox to \beamer@headheight{%
+    \vfil
+    \ifx\insertframetitle\@empty\else
+      {\usebeamercolor[fg]{frametitle}\usebeamerfont{frametitle}%
+        \strut\insertframetitle%
+        \ifx\insertframesubtitle\@empty\else
+          {\usebeamercolor[fg]{framesubtitle}\usebeamerfont{framesubtitle}%
+            \ \ \textperiodcentered\ \ \insertframesubtitle}%
+        \fi\par}%
+    \fi
+    \vfil
+  }%
+  % pull the body up closer to the label
+  \vskip-14pt%
+}
+\setbeamertemplate{frametitle}[roshan]
+
+% Lists: small accent dots, en-dash subitems, plain accent numerals
+\setbeamertemplate{itemize item}{\raisebox{0.22em}{\tikz\fill[Accent] (0,0) circle (1.4pt);}}
+\setbeamertemplate{itemize subitem}{\textcolor{Faint}{\textendash}}
+\setbeamertemplate{itemize subsubitem}{\textcolor{Faint}{\textperiodcentered}}
+\setbeamertemplate{enumerate item}{\textcolor{Accent}{\itshape\insertenumlabel.}}
+\setbeamertemplate{enumerate subitem}{\textcolor{Faint}{\itshape\insertsubenumlabel.}}
+\setlength{\leftmargini}{1.1em}
+\setlength{\leftmarginii}{1.1em}
+\addtobeamertemplate{itemize/enumerate body begin}{}{\setlength{\itemsep}{0.55em}}
+\addtobeamertemplate{itemize/enumerate subbody begin}{}{\setlength{\itemsep}{0.25em}}
+
+% Blocks: no boxes, just an italic accent title over the body
+\setbeamertemplate{block begin}{%
+  \par\vskip\medskipamount
+  {\usebeamerfont*{block title}\usebeamercolor[fg]{block title}\insertblocktitle\par}%
+  \vskip0.15em
+  \usebeamerfont{block body}\usebeamercolor[fg]{block body}}
+\setbeamertemplate{block end}{\par\vskip\smallskipamount}
+\setbeamertemplate{block alerted begin}{%
+  \par\vskip\medskipamount
+  {\usebeamerfont*{block title alerted}\usebeamercolor[fg]{block title alerted}\insertblocktitle\par}%
+  \vskip0.15em
+  \usebeamerfont{block body alerted}\usebeamercolor[fg]{block body alerted}}
+\setbeamertemplate{block alerted end}{\par\vskip\smallskipamount}
+
+% Captions: centered italic, like the site's picture captions
+\setbeamertemplate{caption}{\centering\insertcaption\par}
+
+% Title page: title, a short hairline, then author and date, all in
+% the content column.
+\defbeamertemplate*{title page}{roshan}{%
+  \vfill
+  \begin{minipage}{\linewidth}
+    \raggedright
+    {\usebeamerfont{title}\usebeamercolor[fg]{title}\inserttitle\par}%
+    \ifx\insertsubtitle\@empty\else
+      \vskip0.5em
+      {\usebeamerfont{subtitle}\usebeamercolor[fg]{subtitle}\insertsubtitle\par}%
+    \fi
+    \vskip1.1em
+    {\color{Line}\rule{2.2cm}{0.4pt}\par}
+    \vskip0.9em
+    {\usebeamerfont{author}\usebeamercolor[fg]{author}\insertauthor\par}%
+    \ifx\insertinstitute\@empty\else
+      \vskip0.2em
+      {\usebeamerfont{institute}\usebeamercolor[fg]{institute}\insertinstitute\par}%
+    \fi
+    \vskip0.2em
+    {\usebeamerfont{date}\usebeamercolor[fg]{date}\insertdate\par}%
+  \end{minipage}
+  \vfill
+}
+\setbeamertemplate{title page}[roshan]
+
+% Section page, if you ever use \sectionpage: one accent line, nothing else
+\defbeamertemplate*{section page}{roshan}{%
+  \vfill
+  {\usebeamerfont{section title}\usebeamercolor[fg]{title}\insertsectionhead\par}%
+  \vfill
+}
+
+% Slide numbers: off by default. With the [numbers] option, a small
+% numeral inside a thin ring, like the site's theme toggle.
+\defbeamertemplate{footline}{customframe number}
+{
+  \hfill%
+  \usebeamerfont{page number in head/foot}%
+  \raisebox{3.8mm}[0pt][0pt]{
+    \begin{tikzpicture}[overlay]
+      \draw[Line, line width=0.4pt] (0,0) circle [radius=0.2]
+        node[text=Faint] {\insertframenumber};
+    \end{tikzpicture}
+    \,\kern1.2em
+  }%
+}
+\ifroshan@numbers
+  \setbeamertemplate{footline}[customframe number]
+\else
+  \setbeamertemplate{footline}{}
+\fi
+
+% ---------------------------------------------------------------------
+%  HELPERS for content-first slides
+%    \lead{...}     one large accent sentence that carries the slide
+%    \muted{...}    secondary text in the faint tone
+%    \hairline      a short rule in the site's line color
+% ---------------------------------------------------------------------
+\newcommand{\lead}[1]{%
+  {\usebeamerfont{lead}\usebeamercolor[fg]{lead}\raggedright #1\par}\vskip0.8em}
+\newcommand{\muted}[1]{\textcolor{Faint}{#1}}
+\newcommand{\hairline}{\par\vskip0.4em{\color{Line}\rule{2.2cm}{0.4pt}}\par\vskip0.6em}
+
+\mode
+<all>

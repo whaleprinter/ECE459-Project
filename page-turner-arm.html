@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Page Turner Arm</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column. Side section on top, plan view below, transport, live readouts, then geometry sliders. */
+:root{
+  --bg:#f5f7f8; --panel:#e9edf0; --paper:#ffffff; --ink:#1b2328; --ink2:#55636c;
+  --line:#c8d0d6; --line2:#8f9ea8; --book:#d9eee7; --book-line:#2c7a68;
+  --leaf:#f0b355; --leaf-line:#a9670f; --page:#d4532a; --ok:#2b7a30; --ok-bg:#e1f1df;
+  --bad:#b3261e; --accent:#1f5f8b;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#13181b; --panel:#1a2125; --paper:#28343b; --ink:#e5eaed; --ink2:#9aa8b1;
+    --line:#33414a; --line2:#5c6d78; --book:#1e3b34; --book-line:#4fb59d;
+    --leaf:#c98a2e; --leaf-line:#e6ab55; --page:#f08a5d; --ok:#84d38a; --ok-bg:#1f3a22;
+    --bad:#ff8f86; --accent:#7fb7e0; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#13181b; --panel:#1a2125; --paper:#28343b; --ink:#e5eaed; --ink2:#9aa8b1;
+  --line:#33414a; --line2:#5c6d78; --book:#1e3b34; --book-line:#4fb59d;
+  --leaf:#c98a2e; --leaf-line:#e6ab55; --page:#f08a5d; --ok:#84d38a; --ok-bg:#1f3a22;
+  --bad:#ff8f86; --accent:#7fb7e0; color-scheme:dark;
+}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.5;padding-inline:16px;padding-block:20px}
+main{max-width:720px;margin-inline:auto;display:flex;flex-direction:column;gap:14px}
+h1{font-size:22px;font-weight:500;margin:0;letter-spacing:-.01em}
+.sub{margin:4px 0 0;color:var(--ink2);font-size:14px;max-width:62ch}
+svg{display:block;width:100%;height:auto;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
+svg text{font-family:var(--sans);font-size:13px;fill:var(--ink2)}
+.axis{stroke:var(--ink2);stroke-width:1.5;fill:none}
+.ring{fill:none;stroke:var(--line2);stroke-width:.6;stroke-dasharray:4 4}
+.out{stroke:var(--ink2);stroke-width:11;stroke-linecap:round}
+.inn{stroke:var(--paper);stroke-width:8;stroke-linecap:round}
+#arm.bad .out{stroke:var(--bad)}
+.joint{fill:var(--paper);stroke:var(--ink2);stroke-width:1.5}
+.cover{fill:var(--book);stroke:var(--book-line);stroke-width:.6}
+.leafblock{fill:var(--paper);fill-opacity:.9;stroke:var(--line2);stroke-width:.6}
+.pagecurve{fill:none;stroke:var(--page);stroke-width:3;stroke-linecap:round}
+.ink{fill:var(--ink)}
+.cup{stroke-width:1.5;stroke-linejoin:round;fill:var(--paper);stroke:var(--ink2)}
+.cup.on{fill:var(--ok-bg);stroke:var(--ok)}
+.leaf-top{fill:var(--leaf);fill-opacity:.55;stroke:var(--leaf-line);stroke-width:1}
+.guide{stroke:var(--line2);stroke-width:.7;stroke-dasharray:4 4}
+.boomline{stroke:var(--ink);stroke-width:4;stroke-linecap:round}
+.bar{fill:var(--paper);stroke:var(--line2)}
+.transport{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.transport input[type=range]{flex:1 1 180px;min-width:0}
+.transport .time{font-family:var(--mono);font-size:12.5px;color:var(--ink2);min-width:0}
+button,select{font:inherit;font-size:14px;color:var(--ink);background:var(--paper);border:1px solid var(--line2);border-radius:6px;padding:5px 12px;cursor:pointer}
+button:hover,select:hover{border-color:var(--ink2)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=range]{accent-color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.cell{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:0}
+.cell small{display:block;font-size:12px;color:var(--ink2)}
+.cell b{font-family:var(--mono);font-weight:500;font-size:15px;font-variant-numeric:tabular-nums}
+.sliders{display:flex;flex-direction:column;gap:6px}
+.row{display:grid;grid-template-columns:150px minmax(0,1fr) 64px;align-items:center;gap:10px;font-size:14px;color:var(--ink2)}
+.row output{text-align:right;color:var(--ink);font-family:var(--mono);font-size:13px;font-variant-numeric:tabular-nums}
+h2{font-size:12px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);margin:8px 0 0}
+.note{font-size:13px;color:var(--ink2);max-width:66ch;margin:0}
+#err{margin:0;padding:8px 12px;border:1px solid var(--bad);border-radius:8px;color:var(--bad);font-family:var(--mono);font-size:12.5px}
+@media (max-width:520px){.row{grid-template-columns:110px minmax(0,1fr) 56px}}
+</style>
+
+</head>
+<body>
+<main>
+<header>
+  <h1>Page turner arm</h1>
+  <p class="sub">Coordinates: x out of the board, y right, z up. The arm moves in the y-z plane and the suction cup rides at a fixed x, so the top view shows where the cup sits over the page.</p>
+</header>
+
+<svg id="side" viewBox="0 0 680 345" role="img" aria-label="Side section of the page turner: a two-link arm sweeping a vacuum cup along the page arc">
+  <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+  <line x1="0" y1="300" x2="680" y2="300" stroke="var(--line2)" stroke-width="1"/>
+  <circle id="reach" class="ring"/>
+  <g id="arm">
+    <line id="l1a" class="out"/><line id="l1b" class="inn"/>
+    <line id="l2a" class="out"/><line id="l2b" class="inn"/>
+    <circle id="jE" r="7" class="joint"/>
+  </g>
+  <rect id="cvL" class="cover"/><rect id="cvR" class="cover"/>
+  <rect id="pgL" class="leafblock"/><rect id="pgR" class="leafblock"/>
+  <circle id="jS" r="9" fill="none" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="3 2"/>
+  <circle id="hinge" r="3" class="ink"/>
+  <path id="page" class="pagecurve"/>
+  <polygon id="cup" class="cup"/>
+  <circle id="boom" r="4" class="ink"/>
+  <circle cx="44" cy="76" r="5" fill="none" stroke="var(--ink)" stroke-width="1.5"/><circle cx="44" cy="76" r="1.5" class="ink"/>
+  <line x1="44" y1="76" x2="88" y2="76" class="axis" marker-end="url(#ah)"/>
+  <line x1="44" y1="76" x2="44" y2="34" class="axis" marker-end="url(#ah)"/>
+  <text x="94" y="80">y</text><text x="52" y="34">z</text><text x="54" y="98">x (toward you)</text>
+  <text x="12" y="322">Side section at the cup plane, looking at the board</text>
+  <text x="340" y="338" text-anchor="middle">spine axis = shoulder axis, along x</text>
+</svg>
+
+<svg id="top" viewBox="0 0 680 258" role="img" aria-label="Top view: board, boom along x, cup on the fixed suction line, book below">
+  <defs><marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+  <rect x="0" y="2" width="680" height="20" class="bar"/>
+  <text x="12" y="16">Board (x = 0)</text>
+  <rect id="bkL" class="cover"/><rect id="bkR" class="cover"/>
+  <rect id="pgT" class="leaf-top"/>
+  <line id="x0line" class="guide"/>
+  <line id="boomT" class="boomline"/>
+  <circle id="cupT" r="9" class="cup"/>
+  <rect id="shT" width="10" height="10" class="joint"/>
+  <circle cx="44" cy="70" r="5" fill="none" stroke="var(--ink)" stroke-width="1.5"/><circle cx="44" cy="70" r="1.5" class="ink"/>
+  <line x1="44" y1="70" x2="88" y2="70" class="axis" marker-end="url(#ah2)"/>
+  <line x1="44" y1="70" x2="44" y2="112" class="axis" marker-end="url(#ah2)"/>
+  <text x="94" y="74">y</text><text x="52" y="120">x</text><text x="54" y="90">z (out)</text>
+  <text x="668" y="250" text-anchor="end">Top view. Dashed line is the fixed suction line x0</text>
+</svg>
+
+<p id="err" hidden></p>
+
+<div class="transport">
+  <button id="play" type="button">Pause</button>
+  <input type="range" id="scrub" min="0" max="760" step="1" value="300" aria-label="Time in the cycle">
+  <span id="tl" class="time"></span>
+  <select id="spd" aria-label="Playback speed"><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select>
+</div>
+
+<div class="grid">
+  <div class="cell"><small>Phase</small><b id="m-ph">-</b></div>
+  <div class="cell"><small>J1 / J2 angle</small><b id="m-th">-</b></div>
+  <div class="cell"><small>Cup tilt error now</small><b id="m-tilt">-</b></div>
+  <div class="cell"><small>Vacuum</small><b id="m-vac">-</b></div>
+</div>
+
+<h2>Geometry</h2>
+<div id="ctl" class="sliders"></div>
+<div><button id="reset" type="button">Reset geometry</button></div>
+
+<h2>Design numbers for this geometry</h2>
+<div class="grid">
+  <div class="cell"><small>Peak holding torque J1 / J2</small><b id="s-tau">-</b></div>
+  <div class="cell"><small>Peak joint speed J1 / J2</small><b id="s-spd">-</b></div>
+  <div class="cell"><small>Max cup tilt while gripping</small><b id="s-tilt">-</b></div>
+  <div class="cell"><small>Bracket offset that zeroes it</small><b id="s-best">-</b></div>
+  <div class="cell"><small>Boom moment at the wrist</small><b id="s-boom">-</b></div>
+  <div class="cell"><small>Reach over full cycle</small><b id="s-ok">-</b></div>
+</div>
+<p class="note">Link masses (80 g and 60 g), the 120 g cup and boom, and the 6 in cup offset are placeholder estimates. Replace them in the script with weighed parts.</p>
+</main>
+
+<script>
+(function(){
+'use strict';
+var D2R=Math.PI/180;
+function $(id){return document.getElementById(id);}
+var DEF={T:1.25,W:8.0,p:0.5,L1:5,L2:5,off:40,rel:105};
+var P={T:DEF.T,W:DEF.W,p:DEF.p,L1:DEF.L1,L2:DEF.L2,off:DEF.off,rel:DEF.rel,zs:1.0};
+var K={c:0.12,hc:0.5,xg:1.5,x0:6.0,H:10};
+var TM={d1:1.7,s1:2.2,p1:3.0,l1:4.6,e1:5.0,fs:4.75,f1:5.9,r1:6.7,a1:1.0,end:7.6};
+var M={m1:0.08,m2:0.06,mE:0.12,g:9.81};
+var SC=26;function sy(y){return 340+SC*y;}function sz(z){return 300-SC*z;}
+var S2=18;function ty2(y){return 340+S2*y;}function tx2(x){return 22+S2*x;}
+function set(el,o){for(var k in o){el.setAttribute(k,o[k]);}}
+function sm(u){u=Math.min(1,Math.max(0,u));return u*u*(3-2*u);}
+function wrap(a){while(a>Math.PI)a-=2*Math.PI;while(a<-Math.PI)a+=2*Math.PI;return a;}
+
+function G(){var c=K.c,Tp=Math.max(0.1,P.T-2*c),zh=P.T/2,hR=c+Tp*(1-P.p),hL=c+Tp*P.p,rp=P.W-0.1,rg=rp-0.5;return{zh:zh,hR:hR,hL:hL,d0:hR-zh,rp:rp,rg:rg,tg:rg/rp};}
+function pose(phi,g){var cs=Math.cos(phi),sn=Math.sin(phi);
+var S=[0,g.zh+g.d0*cs],E=[S[0]+g.rp*cs,S[1]+g.rp*sn],N=[-sn,cs],h=2*0.05*g.rp*sn;
+var C=[(S[0]+E[0])/2-N[0]*h,(S[1]+E[1])/2-N[1]*h],t=g.tg,u=1-t;
+var Gp=[u*u*S[0]+2*u*t*C[0]+t*t*E[0],u*u*S[1]+2*u*t*C[1]+t*t*E[1]];
+var dx=2*u*(C[0]-S[0])+2*t*(E[0]-C[0]),dz=2*u*(C[1]-S[1])+2*t*(E[1]-C[1]),m=Math.hypot(dx,dz)||1;
+var Ng=[-dz/m,dx/m];
+return{S:S,E:E,C:C,G:Gp,N:Ng,tip:[Gp[0]+K.hc*Ng[0],Gp[1]+K.hc*Ng[1]]};}
+function toPol(p){return[Math.hypot(p[0],p[1]-P.zs),Math.atan2(p[1]-P.zs,p[0])];}
+function fromPol(r,a){return[r*Math.cos(a),P.zs+r*Math.sin(a)];}
+function polLerp(a,b,u){var A=toPol(a),B=toPol(b);return fromPol(A[0]+(B[0]-A[0])*u,A[1]+(B[1]-A[1])*u);}
+function lerp2(a,b,u){return[a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u];}
+function phiPage(t){var rel=P.rel*D2R;
+if(t<TM.s1)return 0;
+if(t<TM.l1)return rel*sm((t-TM.s1)/(TM.l1-TM.s1));
+if(t<TM.fs)return rel;
+if(t<TM.f1){var u=(t-TM.fs)/(TM.f1-TM.fs);return rel+(Math.PI-rel)*u*u;}
+return Math.PI;}
+function vacK(t){if(t<TM.d1)return 0;if(t<TM.l1)return 45*Math.min(1,(t-TM.d1)/0.4);if(t<TM.l1+0.3)return 45*(1-(t-TM.l1)/0.3);return 0;}
+function state(t){var g=G(),rel=P.rel*D2R;
+var park=[P.W+0.9,P.zs+2.0],touch=pose(0,g).tip,above=[touch[0],touch[1]+1.0];
+var q0=pose(rel,g).tip,pq=toPol(q0),q1=fromPol(pq[0]+(g.rp+0.7-g.rg),pq[1]);
+var tip,phase;
+if(t<TM.a1){tip=polLerp(park,above,sm(t/TM.a1));phase='Approach';}
+else if(t<TM.d1){tip=lerp2(above,touch,sm((t-TM.a1)/(TM.d1-TM.a1)));phase='Descend';}
+else if(t<TM.s1){tip=touch;phase='Seal';}
+else if(t<TM.l1){tip=pose(phiPage(t),g).tip;phase=t<TM.p1?'Peel':'Sweep';}
+else if(t<TM.e1){tip=polLerp(q0,q1,sm((t-TM.l1)/(TM.e1-TM.l1)));phase='Release, exit';}
+else if(t<TM.r1){tip=polLerp(q1,park,sm((t-TM.e1)/(TM.r1-TM.e1)));phase='Retract';}
+else{tip=park;phase='Page clear';}
+return{tip:tip,phase:phase};}
+function ik(tip){var L1=P.L1,L2=P.L2;var dx=tip[0],dz=tip[1]-P.zs,d=Math.hypot(dx,dz),ok=true;
+var dmax=L1+L2-0.001,dmin=Math.abs(L1-L2)+0.001;
+if(d>dmax){ok=false;d=dmax;}if(d<dmin){ok=false;d=dmin;}
+var al=Math.atan2(dz,dx),cg=Math.max(-1,Math.min(1,(L1*L1+d*d-L2*L2)/(2*L1*d))),ga=Math.acos(cg);
+var th1=al+ga,E=[L1*Math.cos(th1),P.zs+L1*Math.sin(th1)],T2=[d*Math.cos(al),P.zs+d*Math.sin(al)];
+var psi=Math.atan2(T2[1]-E[1],T2[0]-E[0]);
+return{E:E,tip:T2,th1:th1,th2:psi-th1,psi:psi,ok:ok};}
+function tiltErr(k,t){var ps=pose(phiPage(t),G()),ax=k.psi-Math.PI/2+P.off*D2R;return wrap(ax-Math.atan2(-ps.N[1],-ps.N[0]));}
+
+function stats(){var m1=0,m2=0,tm=0,sum=0,n=0,ok=true,v1=0,v2=0,prev=null,dt=0.04,f=M.g*0.0254;
+for(var t=0;t<=TM.end;t+=dt){var s=state(t),k=ik(s.tip);if(!k.ok)ok=false;
+var y1=k.E[0],yt=k.tip[0];
+m1=Math.max(m1,Math.abs(f*(M.m1*y1/2+M.m2*(y1+yt)/2+M.mE*yt)));
+m2=Math.max(m2,Math.abs(f*(M.m2*(yt-y1)/2+M.mE*(yt-y1))));
+if(prev){v1=Math.max(v1,Math.abs(k.th1-prev.th1)/dt);v2=Math.max(v2,Math.abs(k.th2-prev.th2)/dt);}
+prev=k;
+if(t>=TM.d1+0.3&&t<=TM.l1){var e=tiltErr(k,t);tm=Math.max(tm,Math.abs(e));sum+=e;n++;}}
+var best=P.off-(n?sum/n:0)/D2R;
+$('s-tau').textContent=m1.toFixed(2)+' / '+m2.toFixed(2)+' N·m';
+$('s-spd').textContent=Math.round(v1/D2R)+' / '+Math.round(v2/D2R)+' °/s';
+$('s-tilt').textContent='±'+Math.round(tm/D2R)+'°';
+$('s-best').textContent=Math.round(best)+'°';
+$('s-boom').textContent=(M.mE*M.g*K.x0*0.0254).toFixed(2)+' N·m';
+$('s-ok').textContent=ok?'Reachable':'Out of reach';
+$('s-ok').style.color=ok?'var(--ok)':'var(--bad)';}
+
+function cupPts(tip,a){var p=[-a[1],a[0]],f=[tip[0]+K.hc*a[0],tip[1]+K.hc*a[1]];
+var q=[[tip[0]+0.22*p[0],tip[1]+0.22*p[1]],[f[0]+0.55*p[0],f[1]+0.55*p[1]],[f[0]-0.55*p[0],f[1]-0.55*p[1]],[tip[0]-0.22*p[0],tip[1]-0.22*p[1]]];
+return q.map(function(v){return sy(v[0]).toFixed(1)+','+sz(v[1]).toFixed(1);}).join(' ');}
+
+function draw(t){
+var g=G(),s=state(t),k=ik(s.tip),ph=phiPage(t),ps=pose(ph,g),v=vacK(t),W=P.W,rp=g.rp;
+var ax=k.psi-Math.PI/2+P.off*D2R,a=[Math.cos(ax),Math.sin(ax)],on=v>5;
+set($('reach'),{cx:sy(0),cy:sz(P.zs),r:SC*(P.L1+P.L2)});
+$('arm').classList.toggle('bad',!k.ok);
+var sx0=sy(0),sz0=sz(P.zs);
+var l1={x1:sx0,y1:sz0,x2:sy(k.E[0]),y2:sz(k.E[1])},l2={x1:sy(k.E[0]),y1:sz(k.E[1]),x2:sy(k.tip[0]),y2:sz(k.tip[1])};
+set($('l1a'),l1);set($('l1b'),l1);set($('l2a'),l2);set($('l2b'),l2);
+set($('jE'),{cx:sy(k.E[0]),cy:sz(k.E[1])});
+set($('jS'),{cx:sx0,cy:sz0});set($('hinge'),{cx:sy(0),cy:sz(g.zh)});
+set($('cvL'),{x:sy(-W),y:sz(K.c),width:SC*(W-0.05),height:SC*K.c});
+set($('cvR'),{x:sy(0.05),y:sz(K.c),width:SC*(W-0.05),height:SC*K.c});
+set($('pgL'),{x:sy(-rp),y:sz(g.hL),width:SC*(rp-0.05),height:Math.max(0,SC*(g.hL-K.c))});
+set($('pgR'),{x:sy(0.05),y:sz(g.hR),width:SC*(rp-0.05),height:Math.max(0,SC*(g.hR-K.c))});
+set($('page'),{d:'M'+sy(ps.S[0])+' '+sz(ps.S[1])+' Q'+sy(ps.C[0])+' '+sz(ps.C[1])+' '+sy(ps.E[0])+' '+sz(ps.E[1])});
+set($('cup'),{points:cupPts(k.tip,a)});
+$('cup').classList.toggle('on',on);
+set($('boom'),{cx:sy(k.tip[0]),cy:sz(k.tip[1])});
+set($('bkL'),{x:ty2(-W),y:tx2(K.xg),width:S2*W,height:S2*K.H});
+set($('bkR'),{x:ty2(0),y:tx2(K.xg),width:S2*W,height:S2*K.H});
+set($('pgT'),{x:ty2(Math.min(0,ps.E[0])),y:tx2(K.xg),width:Math.abs(S2*ps.E[0]),height:S2*K.H});
+set($('x0line'),{x1:ty2(-11),x2:ty2(11),y1:tx2(K.x0),y2:tx2(K.x0)});
+set($('boomT'),{x1:ty2(k.tip[0]),x2:ty2(k.tip[0]),y1:tx2(0),y2:tx2(K.x0)});
+set($('cupT'),{cx:ty2(k.tip[0]),cy:tx2(K.x0)});
+$('cupT').classList.toggle('on',on);
+set($('shT'),{x:ty2(0)-5,y:tx2(0)-5});
+$('m-ph').textContent=s.phase;
+$('m-th').textContent=Math.round(k.th1/D2R)+'° / '+Math.round(k.th2/D2R)+'°';
+$('m-tilt').textContent=(on&&t<TM.l1)?Math.round(tiltErr(k,t)/D2R)+'°':'no contact';
+$('m-vac').textContent=on?'−'+Math.round(v)+' kPa':'off';
+$('tl').textContent='t = '+Math.min(t,TM.end).toFixed(1)+' s of '+TM.end+' s (spec ≤ 10 s)';}
+
+var defs=[['T','Book thickness',0.5,2,0.05,' in',2],['W','Cover width',7,8.5,0.1,' in',1],['p','Position in book',0,1,0.05,'',0],['L1','Link 1 length',4,6,0.1,' in',1],['L2','Link 2 length',4,6,0.1,' in',1],['off','Cup bracket offset',0,60,1,'°',0],['rel','Release angle',90,130,1,'°',0]];
+var refs=[];
+defs.forEach(function(d){
+  var r=document.createElement('div');r.className='row';
+  var lab=document.createElement('label');lab.textContent=d[1];lab.htmlFor='c-'+d[0];
+  var inp=document.createElement('input');inp.type='range';inp.id='c-'+d[0];inp.min=d[2];inp.max=d[3];inp.step=d[4];inp.value=P[d[0]];
+  var out=document.createElement('output');out.htmlFor='c-'+d[0];
+  function show(){out.textContent=d[0]==='p'?Math.round(P.p*100)+'%':(+P[d[0]]).toFixed(d[6])+d[5];}
+  inp.addEventListener('input',function(){P[d[0]]=+inp.value;show();stats();draw(t);});
+  show();r.appendChild(lab);r.appendChild(inp);r.appendChild(out);$('ctl').appendChild(r);
+  refs.push({key:d[0],inp:inp,show:show});
+});
+
+var reduce=false;try{reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;}catch(e){}
+var t=3.0,playing=!reduce,speed=1,lastFrame=(window.performance||Date).now();
+var scrub=$('scrub');
+function setPlayLabel(){$('play').textContent=playing?'Pause':'Play';}
+$('play').addEventListener('click',function(){playing=!playing;setPlayLabel();});
+$('spd').addEventListener('change',function(e){speed=+e.target.value;});
+scrub.addEventListener('input',function(){playing=false;setPlayLabel();t=+scrub.value/100;draw(t);});
+$('reset').addEventListener('click',function(){
+  refs.forEach(function(r){P[r.key]=DEF[r.key];r.inp.value=DEF[r.key];r.show();});
+  stats();draw(t);
+});
+
+function frame(now){
+  var dt=Math.min(0.1,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
+  if(playing){t+=dt*speed;if(t>=TM.end+0.5)t=0;scrub.value=Math.min(t,TM.end)*100;}
+  draw(t);
+}
+function guarded(fn){
+  return function(a){try{fn(a);}catch(e){var el=$('err');el.hidden=false;el.textContent='Schematic error: '+e.message;playing=false;setPlayLabel();}};
+}
+var tick=guarded(function(ts){frame(ts||(window.performance||Date).now());});
+function loop(ts){tick(ts);window.requestAnimationFrame(loop);}
+
+setPlayLabel();scrub.value=t*100;
+guarded(function(){stats();draw(t);})();
+if(window.requestAnimationFrame){window.requestAnimationFrame(loop);}
+window.setInterval(function(){var now=(window.performance||Date).now();if(now-lastFrame>250){tick(now);}},100);
+})();
+</script>
+</body>
+</html>

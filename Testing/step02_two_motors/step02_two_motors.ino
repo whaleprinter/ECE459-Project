@@ -1,5 +1,5 @@
 /* Step 2: two motors, one reusable function.
-   Two NEMA17 on two DRV8825, driven by an Arduino Mega 2560.
+   Two NEMA17 on two A4988, driven by an Arduino Mega 2560.
      axis 0 = theta (the rotating arm), pins from the original sketch
      axis 1 = r (the lead screw carriage), the second driver
 
@@ -23,7 +23,7 @@
 // theta motor: same pins as the original sketch
 #define THETA_DIR_PIN  2
 #define THETA_STEP_PIN 3
-// r (lead screw) motor: the second DRV8825
+// r (lead screw) motor: the second A4988
 #define R_DIR_PIN      4
 #define R_STEP_PIN     5
 
@@ -34,7 +34,7 @@
 #define THETA_DIR_INVERT 0
 #define R_DIR_INVERT     0
 
-#define STEPS_PER_REV 6400      // 200 full steps x 32 microsteps (M0/M1/M2 all HIGH)
+#define STEPS_PER_REV 3200      // 200 full steps x 16 microsteps (MS1/MS2/MS3 all HIGH)
 #define STEP_DELAY_US 250       // STEP stays HIGH this long, then LOW this long: 2000 steps/s
 #define MIN_STEP_DELAY_US 100   // never faster than this, there are no ramps yet
 
@@ -50,7 +50,7 @@ void moveSteps(int axis, long steps, unsigned int stepDelayUs) {
   if (stepDelayUs < MIN_STEP_DELAY_US) stepDelayUs = MIN_STEP_DELAY_US;
 
   digitalWrite(dirPin[axis], (steps > 0) != dirInvert[axis] ? HIGH : LOW);
-  delayMicroseconds(5);   // the DRV8825 needs DIR to settle before the first step
+  delayMicroseconds(5);   // the A4988 needs DIR to settle before the first step
 
   unsigned long count = steps > 0 ? steps : -steps;
   for (unsigned long i = 0; i < count; i++) {

@@ -22,7 +22,7 @@
 
    Careful, there are no limit switches yet. Start with the carriage away
    from both ends and the arm clear of everything for TEST_DEG either side.
-   Each call rounds to the nearest whole step (0.009 degree, 0.00125 mm), so
+   Each call rounds to the nearest whole step (0.019 degree, 0.0025 mm), so
    many tiny relative moves can drift. Step 6 fixes that with absolute
    positions. */
 
@@ -30,7 +30,7 @@
 // theta motor: same pins as the original sketch
 #define THETA_DIR_PIN  2
 #define THETA_STEP_PIN 3
-// r (lead screw) motor: the second DRV8825
+// r (lead screw) motor: the second A4988
 #define R_DIR_PIN      4
 #define R_STEP_PIN     5
 
@@ -47,7 +47,7 @@
 
 // Design numbers (what the mechanism should be)
 #define FULL_STEPS_PER_REV 200
-#define MICROSTEPS         32      // M0/M1/M2 all HIGH on the DRV8825
+#define MICROSTEPS         16      // MS1/MS2/MS3 all HIGH on the A4988
 #define THETA_MOTOR_TEETH  15
 #define THETA_ARM_TEETH    90
 #define LEAD_SCREW_LEAD_MM 8.0f    // carriage travel per screw revolution
@@ -73,11 +73,11 @@
 
 // ====================================================
 
-#define STEPS_PER_MOTOR_REV (FULL_STEPS_PER_REV * MICROSTEPS)   // 6400, was stepsPerRevolution
+#define STEPS_PER_MOTOR_REV (FULL_STEPS_PER_REV * MICROSTEPS)   // 3200
 
 constexpr float THETA_STEPS_PER_DEG_DESIGN =
-    (float)STEPS_PER_MOTOR_REV * THETA_ARM_TEETH / THETA_MOTOR_TEETH / 360.0f;   // 106.67
-constexpr float R_STEPS_PER_MM_DESIGN = (float)STEPS_PER_MOTOR_REV / LEAD_SCREW_LEAD_MM;   // 800
+    (float)STEPS_PER_MOTOR_REV * THETA_ARM_TEETH / THETA_MOTOR_TEETH / 360.0f;   // 53.33
+constexpr float R_STEPS_PER_MM_DESIGN = (float)STEPS_PER_MOTOR_REV / LEAD_SCREW_LEAD_MM;   // 400
 
 // What the sketch really uses
 constexpr float THETA_STEPS_PER_DEG = THETA_STEPS_PER_DEG_MEASURED > 0
@@ -97,7 +97,7 @@ void moveSteps(int axis, long steps, unsigned int stepDelayUs) {
   if (stepDelayUs < MIN_STEP_DELAY_US) stepDelayUs = MIN_STEP_DELAY_US;
 
   digitalWrite(dirPin[axis], (steps > 0) != dirInvert[axis] ? HIGH : LOW);
-  delayMicroseconds(5);   // the DRV8825 needs DIR to settle before the first step
+  delayMicroseconds(5);   // the A4988 needs DIR to settle before the first step
 
   unsigned long count = steps > 0 ? steps : -steps;
   for (unsigned long i = 0; i < count; i++) {

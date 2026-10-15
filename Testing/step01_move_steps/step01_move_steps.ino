@@ -1,5 +1,5 @@
 /* Step 1: move one stepper a number of steps.
-   One NEMA17 on one DRV8825, driven by an Arduino Mega 2560 with the same
+   One NEMA17 on one A4988, driven by an Arduino Mega 2560 with the same
    pins as the original sketch.
 
    moveSteps(steps, stepDelayUs) turns the motor by 'steps' microsteps,
@@ -7,7 +7,7 @@
    is finished. Nothing else (no ramps, no limits, no units) yet.
 
    What you should see after reset (the Serial Monitor at 115200 shows
-   each stage): a 2 s pause, a small nudge (200 steps = 11 degrees of the
+   each stage): a 2 s pause, a small nudge (200 steps = 22.5 degrees of the
    motor shaft), one full turn forward, one full turn back. The shaft ends
    where it started, so put a piece of tape on it to check. */
 
@@ -15,7 +15,7 @@
 #define DIR_PIN  2
 #define STEP_PIN 3
 
-#define STEPS_PER_REV 6400      // 200 full steps x 32 microsteps (M0/M1/M2 all HIGH)
+#define STEPS_PER_REV 3200      // 200 full steps x 16 microsteps (MS1/MS2/MS3 all HIGH)
 #define STEP_DELAY_US 250       // STEP stays HIGH this long, then LOW this long: 2000 steps/s
 #define MIN_STEP_DELAY_US 100   // never faster than this, there are no ramps yet
 
@@ -27,7 +27,7 @@ void moveSteps(long steps, unsigned int stepDelayUs) {
   if (stepDelayUs < MIN_STEP_DELAY_US) stepDelayUs = MIN_STEP_DELAY_US;
 
   digitalWrite(DIR_PIN, steps > 0 ? HIGH : LOW);
-  delayMicroseconds(5);   // the DRV8825 needs DIR to settle before the first step
+  delayMicroseconds(5);   // the A4988 needs DIR to settle before the first step
 
   unsigned long count = steps > 0 ? steps : -steps;
   for (unsigned long i = 0; i < count; i++) {

@@ -1,0 +1,86 @@
+# Jetson track: smooth motion from the Jetson
+
+Started 2026-10-27 on branch `jetson-motion`. This replaces steps 12 to 15 and 17 of `BUILD_PLAN.md` for now. Steps 8 to 11 (switches, homing) wait until the limit switches are installed.
+
+## Starting point
+
+- Both axes are tuned (theta 65.10 steps/deg at 1/16, r 200 steps/mm at 1/8). Accuracy is assumed; precision gets checked as we test.
+- No limit switches yet. Both axes are placed by hand before the motors are powered, and that pose is (0 deg, 0 mm).
+- Electronics on a breadboard for now; perfboard or PCB later. All pins stay in one block at the top of the sketch, so moving boards only means editing pin numbers.
+- The rod nut to rail bearing coupling is temporary and gets reprinted; it doesn't change the code.
+- The Jetson is connected to the Mega over USB and works.
+
+## How motion works (the decision)
+
+The Mega plans the motion, the way most hobby CNC and 3D printer firmware does (GRBL, Marlin):
+
+1. The Jetson sends points in step 7's syntax: `T 45 R 10`, optionally with a speed, `F 50` (percent of the tuned maximum).
+2. The Mega puts each point in a queue (31 moves) and answers `ok` as soon as it is queued, not when it is reached. When the queue is full it holds the `ok` until there is room, so the Jetson can't overrun it.
+3. A timer interrupt steps both motors. The axis with more steps sets the pace and the other follows along a straight line in (theta, r), so they start and finish together.
+4. A planner looks over everything in the queue: it only slows down where it has to (sharp direction changes, a slower point, the end of the queue) and keeps moving through gentle bends. No stop at every point.
+5. The Mega says `done` when the queue is empty and the motors have stopped.
+
+This is a departure from `SYSTEM_PLAN.md`'s "plan B" (the Jetson planning timed waypoints). Plan B stays possible later for the page turn, where pump and valve events have to happen at exact points on the path.
+
+## The sketches
+
+All in `Testing/jetson_track/`, each built on the one before and on `step07_serial` (same TUNE block, calibration, pins, `T`/`R` syntax and replies). You only need to flash `j_mega`; the others show each feature on its own and are there to fall back on if something misbehaves.
+
+| Sketch | Adds | Test, done when |
+|---|---|---|
+| `j1_timer` | Steps come from a Timer1 interrupt, `loop()` stays free. One axis per line. | It prints the position while moving and the LED blinks; step count exact |
+| `j2_two_axes` | Both axes in one move, starting and finishing together | `T 60 R 40`: both stop at the same moment; repeat and the end point repeats |
+| `j3_queue` | Move queue, `ok` = queued, `done` = finished, `?` status | Paste 50 points quickly: none lost, final position exact (still stops at each point) |
+| `j4_smooth` | Planning over the queue, speed per move (`F`) | A circle and a square of short segments run smoothly, slowing only at the square's corners |
+| `j_mega` | `!` stop, `I` config line, limit switch alarm (off until switches are fitted), `CLEAR` | The one to flash |
+
+## Protocol (j_mega)
+
+Host to Mega, one line each, wait for `ok` or `err ...` before the next:
+
+| Line | Meaning |
+|---|---|
+| `T <deg> R <mm> F <pct>` | queue a move; any of the three can be left out (missing axis stays, F stays until changed, default 100) |
+| `P` | position: `theta 12.345 deg (803 steps), r 4.000 mm (800 steps)` |
+| `I` | config line (limits, speeds, steps per unit) |
+| `CLEAR` | clear an alarm |
+
+Single characters, handled at once (no newline needed): `?` status line, `!` stop now and empty the queue.
+
+Mega to host: `ready`, `microstepping: ...`, `config ...` at startup; `ok`; `err <reason>`; `done`; `stopped`; `ALARM limit <switch>`; `S state=... theta=... r=... queue=... feed=... speed=... alarm=... limits=...` for `?`.
+
+The host reads the `config` line, so limits and speeds are no longer copied by hand.
+
+## Jetson host
+
+`host/arm_host/arm_host.py` (Python 3.6, standard library only) with a web page, built from `host/step07_host`:
+- Modes: `shell` (type commands), `run path.csv`, `ui` (web page at http://192.168.55.1:8000), `--fake` for a simulated Mega.
+- Streams paths by sending the next point as soon as the last `ok` arrives, which keeps the Mega's queue full.
+- Stop sends `!`, which stops immediately (step 7's stop could only wait for the current point).
+- Status of both devices: Mega (state, position, queue fill, speed, feed, alarm, switches, config, firmware line) and Jetson (CPU temperature, load, memory, disk, uptime, link traffic and reply times).
+- Jog buttons, feed slider, command line, path drawing and shapes, log.
+
+## When the limit switches arrive
+
+`j_mega` already has the four switches (`theta_min`, `theta_max`, `r_min`, `r_max`) with the step 8 wiring (NC to GND, internal pull-ups, 1 ms filter), set to `-1` (not fitted). To use them:
+1. Run `step08_switches` and `step09_stop_on_switch` to check wiring and repeatability (unchanged).
+2. Put the pin numbers into `j_mega`. A switch hit during a move then stops everything and raises `ALARM` until `CLEAR`.
+3. Homing (step 10) adds a `HOME` command to `j_mega` using step 9's touch logic. After that the hand placement before power-up goes away.
+
+## Order of work
+
+1. Write `j1` to `j4` and `j_mega`, compile all, test the motion in a simulation of the Mega (exact counts, both axes finish together, no stops between points, corners slow down).
+2. Host plus web page, tested against a fake Mega and against the real firmware running in the simulation.
+3. You flash `j_mega` and copy `host/arm_host` to the Jetson, then run the tests in the table above on the real arm.
+
+## Status (2026-10-27)
+
+Built and tested in simulation, not yet on the arm:
+- All five sketches compile for the Mega with no warnings (`j_mega`: 14 KB flash, 2.4 KB RAM). The step interrupt's worst case is about 500 of the 640 cycles in a tick.
+- In a simulation running the sketches' real interrupt and `loop()` (loop only every 1 to 2 ms): exact step counts, both axes start and finish within 5 ms of each other, 50 streamed points all queued (queue full at 31), F50 takes twice as long as F100.
+- Smoothness: a 180-segment circle never drops below 55% speed with `j_mega` and takes 35 s; `j3_queue` (stop at every point) drops to 6% at every point and takes 63 s. A 160-segment square runs at full speed along the sides and slows to 13% only at its corners.
+- Each axis' step rate never changes by more than its start-speed jump plus its acceleration.
+- `!` empties the queue and stops at once; the limit switch alarm (with pins filled in) stops at the switch, refuses moves until `CLEAR`.
+- The host, against the real firmware behind a pseudo-terminal: a 182-point circle from rest, STOP mid-path, jog, status, all from the web page. On the Jetson's Python 3.6.9: runs with `--fake`.
+
+Next, on the real arm: flash `j_mega`, copy `host/arm_host` to the Jetson, place the arm at the start pose, connect, and work through the "Test, done when" column above with the web page.

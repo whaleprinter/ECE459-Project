@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arm Control</title>
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #dddbd5;
+  --accent: #2f6fd6; --done: #2e9d5b; --bad: #c8412f; --warn: #b9770e; --zone: #eef2f9; --zone-edge: #b9c6dd;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --panel: #20201e; --ink: #ecebe7; --muted: #9a9993; --line: #3a3936;
+          --accent: #6d9cf0; --done: #4cc07f; --bad: #ef6b58; --warn: #e3a64a; --zone: #1f2733; --zone-edge: #3f5272; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 12px;
+       grid-template-columns: minmax(0, 1fr) 340px; }
+@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+h1 { font-size: 18px; margin: 0; }
+header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.row:last-child { margin-bottom: 0; }
+button, select, input { font: inherit; color: var(--ink); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; }
+button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary { background: var(--done); border-color: var(--done); color: #fff; }
+button.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+button.big { font-size: 16px; padding: 8px 18px; font-weight: 600; }
+button:disabled { opacity: .45; cursor: default; }
+input[type=number] { width: 72px; }
+input[type=range] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+canvas { display: block; width: 100%; border-radius: 6px; background: var(--bg); touch-action: none; cursor: crosshair; }
+.hint, #coords { color: var(--muted); font-size: 12px; }
+textarea { width: 100%; height: 120px; font: 12px var(--mono); color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px; resize: vertical; }
+#log { height: 200px; overflow-y: auto; font: 12px var(--mono); white-space: pre-wrap; background: var(--bg);
+  border-radius: 6px; padding: 6px; margin: 0; }
+#log .err { color: var(--bad); }
+label { display: inline-flex; gap: 4px; align-items: center; }
+h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em;
+     display: flex; justify-content: space-between; gap: 8px; }
+.side { display: grid; gap: 12px; align-content: start; min-width: 0; }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; font-size: 13px; margin: 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); }
+.badge.idle { background: var(--done); } .badge.run { background: var(--accent); }
+.badge.alarm, .badge.off { background: var(--bad); } .badge.stale { background: var(--warn); }
+.bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
+.bar > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+.jog { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; align-items: center; }
+.jog span { color: var(--muted); font-size: 12px; }
+.jog button { padding: 4px 0; }
+.warnline { color: var(--warn); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Arm control</h1>
+    <span id="conn" class="badge off">not connected</span>
+    <span class="row" style="margin:0">
+      <select id="port"></select>
+      <button id="connect">Connect</button>
+      <button id="disconnect">Disconnect</button>
+    </span>
+    <span style="flex:1"></span>
+    <button id="stop" class="danger big" title="Stops the arm at once and empties the Mega's queue (sends !)">STOP</button>
+  </header>
+
+  <section class="panel">
+    <div class="row">
+      <span>View</span>
+      <button data-view="polar" class="on">Real shape</button>
+      <button data-view="joint">Joint (θ, r)</button>
+      <span style="width:12px"></span>
+      <span>Draw</span>
+      <button data-tool="click" class="on">Click points</button>
+      <button data-tool="free">Freehand</button>
+    </div>
+    <canvas id="cv"></canvas>
+    <div class="row" style="margin-top:8px">
+      <span id="coords">move over the canvas</span>
+    </div>
+    <div class="row">
+      <label title="Splits each segment into short pieces so the tool follows a straight line in X/Y. Off: the arm moves linearly in (θ, r) between points, which curves around the pivot."><input type="checkbox" id="straight" checked> straight lines in X/Y</label>
+      <label>R0 <input type="number" id="r0" step="1"> mm</label>
+      <span class="hint">R0 = pivot to tool at r = 0 (placeholder until measured)</span>
+    </div>
+    <div class="row">
+      <span>Shapes</span>
+      <button data-shape="square">Square</button>
+      <button data-shape="circle">Circle</button>
+      <button data-shape="zigzag">Zigzag</button>
+      <button data-shape="spiral">Spiral</button>
+      <label>size <input type="number" id="size" value="40" step="1"> mm</label>
+    </div>
+    <div class="row">
+      <button id="undo">Undo</button>
+      <button id="clear">Clear</button>
+      <span style="flex:1"></span>
+      <span id="summary" class="hint"></span>
+      <button id="run" class="primary">Run path</button>
+    </div>
+    <div class="row">
+      <div class="bar" style="flex:1"><div id="progress"></div></div>
+      <span id="progressText" class="hint"></span>
+    </div>
+  </section>
+
+  <div class="side">
+    <section class="panel">
+      <h2><span>Mega</span><span id="megaState" class="badge off">-</span></h2>
+      <dl class="kv">
+        <dt>position</dt><dd id="mPos">-</dd>
+        <dt>queue</dt><dd><div class="bar"><div id="mQueueBar"></div></div><span id="mQueue">-</span></dd>
+        <dt>speed</dt><dd id="mSpeed">-</dd>
+        <dt>alarm</dt><dd id="mAlarm">-</dd>
+        <dt>switches</dt><dd id="mLimits">-</dd>
+        <dt>last event</dt><dd id="mEvent">-</dd>
+        <dt>limits</dt><dd id="mCfg">-</dd>
+        <dt>firmware</dt><dd id="mFw">-</dd>
+      </dl>
+      <div id="mWarn" class="warnline"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Move</h2>
+      <div class="row">
+        <span>Feed</span><input type="range" id="feed" min="5" max="100" step="5" value="100"><b id="feedVal">100%</b>
+      </div>
+      <div class="jog">
+        <span>θ</span><button data-jog="T,-10">−10°</button><button data-jog="T,-1">−1°</button><button data-jog="T,1">+1°</button><button data-jog="T,10">+10°</button>
+        <span>r</span><button data-jog="R,-10">−10</button><button data-jog="R,-1">−1</button><button data-jog="R,1">+1</button><button data-jog="R,10">+10</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label>θ <input type="number" id="gT" step="1" value="0"></label>
+        <label>r <input type="number" id="gR" step="1" value="0"></label>
+        <button id="goto">Go</button>
+        <button id="home" title="Back to the start pose (0, 0)">To start</button>
+        <button id="clearAlarm" title="Clears a limit switch alarm (CLEAR)">Clear alarm</button>
+      </div>
+      <div class="row">
+        <input id="cmd" placeholder="T 30 R 5 F 50, P, I" style="flex:1; min-width:0">
+        <button id="send">Send</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2><span>Jetson</span><span id="jHost" class="hint"></span></h2>
+      <dl class="kv">
+        <dt>temperature</dt><dd id="jTemp">-</dd>
+        <dt>CPU</dt><dd id="jCpu">-</dd>
+        <dt>memory</dt><dd id="jMem">-</dd>
+        <dt>disk free</dt><dd id="jDisk">-</dd>
+        <dt>uptime</dt><dd id="jUp">-</dd>
+        <dt>addresses</dt><dd id="jAddr">-</dd>
+      </dl>
+    </section>
+
+    <section class="panel">
+      <h2>Link</h2>
+      <dl class="kv">
+        <dt>port</dt><dd id="lPort">-</dd>
+        <dt>lines</dt><dd id="lLines">-</dd>
+        <dt>replies</dt><dd id="lReplies">-</dd>
+        <dt>reply time</dt><dd id="lTime">-</dd>
+        <dt>status age</dt><dd id="lAge">-</dd>
+        <dt>Mega restarts</dt><dd id="lBoots">-</dd>
+      </dl>
+    </section>
+
+    <section class="panel">
+      <h2>Points (θ deg, r mm)</h2>
+      <textarea id="pts" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:6px">
+        <button id="apply">Apply text</button>
+        <button id="save">Download .csv</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Log</h2>
+      <pre id="log"></pre>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let cfg = null, view = "polar", tool = "click";
+let pts = [];          // the vertices you drew, [theta, r]
+let state = null;      // last /api/state
+let runPath = null;    // what was sent on the last Run, for progress colors
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+let notices = [];
+function notice(text) { notices.push(new Date().toLocaleTimeString() + " ! " + text); notices = notices.slice(-20); renderLog(true); }
+
+// ---------- geometry ----------
+const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
+const r0 = () => parseFloat($("r0").value) || 0;
+const toXY = ([t, r]) => [(r0() + r) * Math.cos(rad(t)), (r0() + r) * Math.sin(rad(t))];
+function toTR([x, y]) { let t = deg(Math.atan2(y, x)); if (t < -90) t += 360; return [t, Math.hypot(x, y) - r0()]; }
+const inside = ([t, r]) => t >= cfg.theta_min - 1e-9 && t <= cfg.theta_max + 1e-9 && r >= cfg.r_min - 1e-9 && r <= cfg.r_max + 1e-9;
+const round3 = v => Math.round(v * 1000) / 1000;
+const feed = () => parseFloat($("feed").value);
+
+// The points actually sent: with "straight lines" each segment is split into
+// pieces of at most 1 mm so the joint-space moves hug the X/Y line. The Mega
+// plans across them, so short pieces no longer mean stop-and-go.
+function sentPath() {
+  if (!$("straight").checked || pts.length < 2) return pts.map(p => p.slice());
+  const out = [pts[0].slice()];
+  for (let i = 1; i < pts.length; i++) {
+    const a = toXY(pts[i - 1]), b = toXY(pts[i]);
+    const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.0));
+    for (let k = 1; k <= n; k++) {
+      const p = toTR([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+      out.push([round3(p[0]), round3(p[1])]);
+    }
+  }
+  return out;
+}
+
+// ---------- canvas transform ----------
+const cv = $("cv"), ctx = cv.getContext("2d");
+let W = 0, H = 0, M = null;
+function layout() {
+  const dpr = window.devicePixelRatio || 1;
+  W = cv.clientWidth; H = Math.round(Math.min(W * 0.62, window.innerHeight * 0.7));
+  cv.style.height = H + "px"; cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pad = 28;
+  if (view === "joint") {
+    const sx = (W - 2 * pad) / (cfg.theta_max - cfg.theta_min), sy = (H - 2 * pad) / (cfg.r_max - cfg.r_min);
+    M = { fwd: ([t, r]) => [pad + (t - cfg.theta_min) * sx, H - pad - (r - cfg.r_min) * sy],
+          inv: ([px, py]) => [cfg.theta_min + (px - pad) / sx, cfg.r_min + (H - pad - py) / sy] };
+  } else {
+    let xs = [], ys = [];
+    for (let t = cfg.theta_min; t <= cfg.theta_max + 1e-9; t += (cfg.theta_max - cfg.theta_min) / 60)
+      for (const r of [cfg.r_min, cfg.r_max]) { const [x, y] = toXY([t, r]); xs.push(x); ys.push(y); }
+    xs.push(0); ys.push(0);   // keep the pivot in view
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const s = Math.min((W - 2 * pad) / (maxX - minX || 1), (H - 2 * pad) / (maxY - minY || 1));
+    const ox = (W - (maxX - minX) * s) / 2 - minX * s, oy = (H + (maxY - minY) * s) / 2 + minY * s;
+    M = { fwd: p => { const [x, y] = toXY(p); return [ox + x * s, oy - y * s]; },
+          inv: ([px, py]) => toTR([(px - ox) / s, (oy - py) / s]), s, ox, oy };
+  }
+}
+
+// Draws a joint-space-linear move from a to b (what the arm really does)
+function traceMove(a, b, first) {
+  const n = view === "joint" ? 1 : Math.max(1, Math.ceil(Math.abs(b[0] - a[0]) / 0.5));
+  for (let k = first ? 0 : 1; k <= n; k++) {
+    const q = M.fwd([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
+    k === 0 ? ctx.moveTo(q[0], q[1]) : ctx.lineTo(q[0], q[1]);
+  }
+}
+
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function armPos() {
+  const st = state && state.mega && state.mega.status;
+  return st && typeof st.theta === "number" ? [st.theta, st.r] : null;
+}
+function running() { return !!(state && state.runner && state.runner.running); }
+function draw() {
+  if (!cfg) return;
+  layout();
+  ctx.clearRect(0, 0, W, H);
+  // reachable zone
+  const c = [[cfg.theta_min, cfg.r_min], [cfg.theta_max, cfg.r_min], [cfg.theta_max, cfg.r_max], [cfg.theta_min, cfg.r_max]];
+  ctx.beginPath(); for (let i = 0; i < 4; i++) traceMove(c[i], c[(i + 1) % 4], i === 0); ctx.closePath();
+  ctx.fillStyle = css("--zone"); ctx.fill(); ctx.strokeStyle = css("--zone-edge"); ctx.lineWidth = 1; ctx.stroke();
+  // grid labels
+  ctx.fillStyle = css("--muted"); ctx.font = "11px system-ui";
+  for (let t = cfg.theta_min; t <= cfg.theta_max; t += 30) {
+    const q = M.fwd([t, cfg.r_min]); ctx.fillText(t + "°", q[0] + 3, q[1] + 12);
+    ctx.beginPath(); traceMove([t, cfg.r_min], [t, cfg.r_max], true); ctx.strokeStyle = css("--zone-edge"); ctx.globalAlpha = .5; ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  const qr = M.fwd([cfg.theta_min, cfg.r_max]); ctx.fillText(cfg.r_max + " mm", qr[0] + 3, qr[1] - 4);
+  if (view === "polar") { const p = [M.ox, M.oy]; ctx.beginPath(); ctx.arc(p[0], p[1], 3, 0, 7); ctx.fill(); ctx.fillText("pivot", p[0] + 6, p[1] - 4); }
+
+  // the path: during a run, the part already queued on the Mega is green
+  const path = running() && runPath ? runPath : sentPath();
+  const queued = running() && runPath ? state.runner.sent : -1;
+  const from = armPos() || [0, 0];
+  if (path.length) {
+    ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.strokeStyle = css("--muted");
+    if (!running()) { ctx.beginPath(); traceMove(from, path[0], true); ctx.stroke(); }
+    ctx.setLineDash([]);
+    for (let i = 1; i < path.length; i++) {
+      ctx.beginPath(); traceMove(path[i - 1], path[i], true);
+      ctx.strokeStyle = i < queued ? css("--done") : css("--accent"); ctx.lineWidth = 2; ctx.stroke();
+    }
+  }
+  // vertices
+  pts.forEach((p, i) => { const q = M.fwd(p); ctx.beginPath(); ctx.arc(q[0], q[1], i === 0 ? 4.5 : 3, 0, 7);
+    ctx.fillStyle = i === 0 ? css("--done") : css("--accent"); ctx.fill(); });
+  // where the arm is right now (from the Mega's status)
+  const arm = armPos();
+  if (arm) {
+    const q = M.fwd(arm); ctx.beginPath(); ctx.arc(q[0], q[1], 7, 0, 7);
+    ctx.strokeStyle = css("--bad"); ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(q[0], q[1], 2, 0, 7); ctx.fillStyle = css("--bad"); ctx.fill();
+  }
+  const sent = sentPath();
+  let secs = 0, prev = from;
+  for (const p of sent) { secs += Math.max(Math.abs(p[0] - prev[0]) / cfg.theta_speed, Math.abs(p[1] - prev[1]) / cfg.r_speed); prev = p; }
+  $("summary").textContent = sent.length ? `${sent.length} moves, ≥ ${(secs * 100 / feed()).toFixed(0)} s at ${feed()}%` : "";
+}
+
+// ---------- editing ----------
+function setPts(list) { pts = list; $("pts").value = pts.map(p => `${round3(p[0])},${round3(p[1])}`).join("\n"); draw(); }
+function eventTR(e) { const b = cv.getBoundingClientRect(); return M.inv([e.clientX - b.left, e.clientY - b.top]); }
+let drawing = false;
+cv.addEventListener("pointerdown", e => {
+  if (running()) return;
+  const p = eventTR(e); if (!inside(p)) return;
+  if (tool === "free") { drawing = true; cv.setPointerCapture(e.pointerId); }
+  setPts(pts.concat([p.map(round3)]));
+});
+cv.addEventListener("pointermove", e => {
+  const p = eventTR(e);
+  $("coords").textContent = `θ ${p[0].toFixed(2)}°  r ${p[1].toFixed(2)} mm` + (inside(p) ? "" : "  (out of reach)");
+  if (!drawing || !inside(p)) return;
+  const last = toXY(pts[pts.length - 1]), now = toXY(p);
+  if (Math.hypot(now[0] - last[0], now[1] - last[1]) >= 1.5) setPts(pts.concat([p.map(round3)]));
+});
+cv.addEventListener("pointerup", () => { drawing = false; });
+
+function shape(kind) {
+  const size = parseFloat($("size").value) || 10;
+  const mid = toXY([(cfg.theta_min + cfg.theta_max) / 2, (cfg.r_min + cfg.r_max) / 2]);
+  const h = size / 2, xy = [];
+  if (kind === "square") xy.push([-h, -h], [h, -h], [h, h], [-h, h], [-h, -h]);
+  if (kind === "circle") for (let k = 0; k <= 72; k++) xy.push([h * Math.cos(k / 72 * 2 * Math.PI), h * Math.sin(k / 72 * 2 * Math.PI)]);
+  if (kind === "zigzag") for (let k = 0; k <= 8; k++) xy.push([-h + k * size / 8, k % 2 ? h : -h]);
+  if (kind === "spiral") for (let k = 0; k <= 160; k++) { const a = k / 160 * 6 * Math.PI, rr = h * k / 160; xy.push([rr * Math.cos(a), rr * Math.sin(a)]); }
+  // shapes are drawn upright at the middle of the reachable zone
+  const list = xy.map(([x, y]) => toTR([mid[0] + x, mid[1] + y]).map(round3));
+  const bad = list.filter(p => !inside(p)).length;
+  if (bad) { notice(`${kind} of ${size} mm does not fit (${bad} points out of reach); try a smaller size`); return; }
+  setPts(list);
+}
+
+// ---------- buttons ----------
+document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
+  view = b.dataset.view; document.querySelectorAll("[data-view]").forEach(x => x.classList.toggle("on", x === b)); draw(); });
+document.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => {
+  tool = b.dataset.tool; document.querySelectorAll("[data-tool]").forEach(x => x.classList.toggle("on", x === b)); });
+document.querySelectorAll("[data-shape]").forEach(b => b.onclick = () => shape(b.dataset.shape));
+$("undo").onclick = () => setPts(pts.slice(0, -1));
+$("clear").onclick = () => setPts([]);
+$("straight").onchange = draw;
+$("r0").oninput = draw;
+$("feed").oninput = () => { $("feedVal").textContent = feed() + "%"; draw(); };
+$("apply").onclick = () => {
+  const list = [];
+  for (const [i, raw] of $("pts").value.split("\n").entries()) {
+    const line = raw.split("#")[0].trim(); if (!line) continue;
+    const nums = line.split(/[,\s]+/).map(Number);
+    if (nums.length !== 2 || nums.some(isNaN)) { notice(`line ${i + 1}: expected "theta,r"`); return; }
+    if (!inside(nums)) { notice(`line ${i + 1}: out of reach`); return; }
+    list.push(nums);
+  }
+  setPts(list);
+};
+$("save").onclick = () => {
+  const text = "# theta_deg,r_mm\n" + sentPath().map(p => p.join(",")).join("\n") + "\n";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  a.download = "toolpath.csv"; a.click();
+};
+async function act(fn) { try { await fn(); } catch (e) { notice(e.message); } poll(); }
+$("run").onclick = () => act(async () => { const path = sentPath(); await api("/api/run", { points: path, feed: feed() }); runPath = path; });
+$("stop").onclick = () => act(() => api("/api/stop", {}));
+function goTo(t, r) { return act(() => api("/api/goto", { theta: t, r: r, feed: feed() })); }
+document.querySelectorAll("[data-jog]").forEach(b => b.onclick = () => {
+  const [axis, d] = b.dataset.jog.split(","), p = armPos();
+  if (!p) { notice("no position from the Mega yet"); return; }
+  goTo(p[0] + (axis === "T" ? +d : 0), p[1] + (axis === "R" ? +d : 0));
+});
+$("goto").onclick = () => goTo(parseFloat($("gT").value) || 0, parseFloat($("gR").value) || 0);
+$("home").onclick = () => goTo(0, 0);
+$("clearAlarm").onclick = () => act(() => api("/api/command", { line: "CLEAR" }));
+async function send(line) { act(() => api("/api/command", { line })); }
+$("send").onclick = () => { if ($("cmd").value.trim()) send($("cmd").value.trim()); };
+$("cmd").onkeydown = e => { if (e.key === "Enter") $("send").click(); };
+$("connect").onclick = async () => { $("connect").disabled = true; await act(() => api("/api/connect", { port: $("port").value || null })); $("connect").disabled = false; };
+$("disconnect").onclick = () => act(() => api("/api/disconnect", {}));
+
+// ---------- status ----------
+const fmt = (v, d = 1, unit = "") => (typeof v === "number" ? v.toFixed(d) + unit : "-");
+function dur(s) { if (typeof s !== "number") return "-"; const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h} h ${m} min` : `${m} min ${Math.round(s % 60)} s`; }
+let lastLogText = "";
+function renderLog(force) {
+  const lines = (state ? state.log : []).concat(notices);
+  const text = lines.join("\n");
+  if (text === lastLogText && !force) return;
+  lastLogText = text; const el = $("log"); el.textContent = "";
+  for (const l of lines) { const d = document.createElement("div"); d.textContent = l;
+    if (/ ! |err|fail|cannot|ALARM|lost|no answer/.test(l)) d.className = "err"; el.appendChild(d); }
+  el.scrollTop = 1e9;
+}
+function render() {
+  const s = state, m = s.mega, connected = s.connected;
+  cfg = s.config;
+  $("conn").textContent = connected ? "connected" : "not connected";
+  $("conn").className = "badge " + (connected ? "idle" : "off");
+  const st = m && m.status || {};
+  const stale = connected && (m.status_age_s === null || m.status_age_s > 1.5);
+  const mstate = !connected ? "off" : stale ? "stale" : (st.state || "-");
+  $("megaState").textContent = !connected ? "offline" : stale ? "no status" : (st.state || "-");
+  $("megaState").className = "badge " + mstate;
+  $("mPos").textContent = typeof st.theta === "number" ? `θ ${st.theta.toFixed(2)}°   r ${st.r.toFixed(2)} mm` : "-";
+  const qmax = (cfg && cfg.queue) || 31, q = typeof st.queue === "number" ? st.queue : 0;
+  $("mQueueBar").style.width = (100 * q / qmax) + "%";
+  $("mQueue").textContent = connected ? `${q} of ${qmax} moves` : "-";
+  $("mSpeed").textContent = typeof st.speed === "number" ? `${st.speed}% (feed ${st.feed}%)` : "-";
+  $("mAlarm").textContent = connected ? (st.alarm || m.alarm || "none") : "-";
+  $("mLimits").textContent = connected ? (st.limits === "off" ? "not fitted" : (st.limits || "-")) : "-";
+  $("mEvent").textContent = m ? (m.last_event || "-") : "-";
+  $("mCfg").textContent = cfg ? `θ ${cfg.theta_min}–${cfg.theta_max}°  r ${cfg.r_min}–${cfg.r_max} mm  top ${cfg.theta_speed}°/s, ${cfg.r_speed} mm/s` : "-";
+  const micro = m ? m.firmware.find(l => l.startsWith("microstepping")) : null;
+  $("mFw").textContent = !m ? "-" : micro ? micro.replace("microstepping: ", "") : m.config_from_mega ? "j_mega (config received)" : "unknown sketch";
+  $("mWarn").textContent = !connected ? "" : !m.config_from_mega ? "This sketch sends no config line: flash j_mega for queued, smooth motion." :
+    (st.alarm && st.alarm !== "none") ? "Limit switch alarm: move the arm clear, then Clear alarm." : "";
+
+  const r = s.runner;
+  if (r && r.total) {
+    $("progress").style.width = (100 * r.sent / r.total) + "%";
+    $("progressText").textContent = r.running ? `queued ${r.sent} of ${r.total}` + (r.sent === r.total ? ", finishing" : "") :
+      r.error ? `failed: ${r.error}` : r.finished ? `done in ${r.seconds} s` : `stopped after ${r.sent} of ${r.total}`;
+  }
+
+  const j = s.jetson;
+  $("jHost").textContent = j.host + (j.model ? " · " + j.model : "");
+  $("jTemp").textContent = j.hottest_c !== null ? `${j.hottest_c} °C (hottest of ${Object.keys(j.temps_c).length})` : "-";
+  $("jCpu").textContent = (j.cpu_percent !== null ? j.cpu_percent + "%" : "-") + (j.load ? `   load ${j.load.join(" ")}` : "");
+  $("jMem").textContent = j.memory ? `${j.memory.used_mb} / ${j.memory.total_mb} MB` : "-";
+  $("jDisk").textContent = j.disk_free_gb + " GB";
+  $("jUp").textContent = dur(j.uptime_s) + `   python ${j.python}`;
+  $("jAddr").textContent = (j.addresses || []).join(", ") || "-";
+
+  const lst = m ? m.stats : null;
+  $("lPort").textContent = m ? m.port + (m.alive ? "" : " (lost)") : "-";
+  $("lLines").textContent = lst ? `${lst.sent} sent, ${lst.received} received` : "-";
+  $("lReplies").textContent = lst ? `${lst.ok} ok, ${lst.err} err` : "-";
+  $("lTime").textContent = lst && lst.last_reply_ms !== null ? `${lst.last_reply_ms} ms (max ${lst.max_reply_ms} ms)` : "-";
+  $("lAge").textContent = m && m.status_age_s !== null ? m.status_age_s.toFixed(1) + " s" : "-";
+  $("lBoots").textContent = m ? m.reboots : "-";
+
+  const busy = running();
+  $("run").disabled = !connected || busy;
+  $("stop").disabled = !connected;
+  $("disconnect").disabled = !connected || busy;
+  for (const id of ["send", "goto", "home", "clearAlarm"]) $(id).disabled = !connected || busy;
+  document.querySelectorAll("[data-jog]").forEach(b => b.disabled = !connected || busy);
+  // the connected port is always listed, and selected
+  const ports = s.ports.slice();
+  if (m && m.port && !ports.includes(m.port)) ports.unshift(m.port);
+  if ($("port").dataset.list !== ports.join()) {
+    $("port").dataset.list = ports.join();
+    $("port").innerHTML = ports.map(p => `<option>${p}</option>`).join("") || "<option value=''>no ports</option>";
+    if (m && m.port) $("port").value = m.port;
+  }
+  renderLog(false);
+  draw();
+}
+async function poll() {
+  try { state = await api("/api/state"); } catch (e) { $("conn").textContent = "Jetson not answering"; $("conn").className = "badge off"; return; }
+  if ($("r0").value === "") $("r0").value = state.r0;
+  render();
+}
+
+(async () => {
+  await poll();
+  setPts([]);
+  setInterval(poll, 400);
+  window.addEventListener("resize", draw);
+})();
+</script>
+</body>
+</html>

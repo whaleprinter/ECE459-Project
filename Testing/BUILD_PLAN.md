@@ -52,6 +52,8 @@ How we work:
 
 ### Phase D: both axes together
 
+> **2026-10-27: steps 12 to 15 and 17 are being done in the Jetson track instead.** See `JETSON_TRACK.md`, the sketches in `jetson_track/` (flash `j_mega`) and the host in `../host/arm_host/`. Steps 8 to 11 wait for the limit switches.
+
 - [ ] **Step 12: timer-driven stepping (one axis).** Steps come from a timer interrupt, so `loop()` stays free. Test: print or blink while it moves. Done when the step count is exact and the loop keeps running during the move. (Borrow the ISR from `sketch_oct1a`.)
 - [ ] **Step 13: two axes together.** Coordinated straight line in (theta, r): both axes start and finish together. Test: rotate and extend at once, mark where it lands, repeat. Done when the end point repeats and the motion is smooth.
 - [ ] **Step 14: move queue with flow control.** Points go into a queue, the Mega answers `ok` per point and holds the reply when the queue is full. Test: paste 50 points quickly. Done when none are lost and the final position is exact.

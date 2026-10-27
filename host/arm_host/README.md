@@ -1,0 +1,60 @@
+# arm_host: the Jetson side of the Jetson track
+
+Drives the `j_mega` sketch (`Testing/jetson_track/j_mega`) over USB serial. Python 3.6, standard library only, so nothing to install on the Jetson.
+
+## Setup (once)
+
+- Flash `Testing/jetson_track/j_mega/j_mega.ino` onto the Mega (Arduino IDE, board "Arduino Mega or Mega 2560").
+- Plug the Mega into the Jetson. It shows up as `/dev/ttyACM0`; your user is already in `dialout`.
+- Copy this folder to the Jetson from the Mac (repo root):
+  `scp -r host/arm_host lalitha@192.168.55.1:~/arm/`
+
+## Before every connect
+
+Opening the serial port resets the Mega, and the Mega counts positions from wherever the arm is at that moment. So place both axes by hand at the start pose (0 deg, 0 mm) before connecting, until the limit switches and homing exist.
+
+## Run it
+
+Web page (from the Mac, over the USB-C cable):
+
+```
+ssh lalitha@192.168.55.1 'cd ~/arm/arm_host && (setsid nohup python3 -u arm_host.py ui > ~/arm/arm_ui.log 2>&1 < /dev/null &)'
+```
+
+then open http://192.168.55.1:8000 on the Mac. Stop it with:
+
+```
+ssh lalitha@192.168.55.1 'pkill -f "[a]rm_host.py ui"'
+```
+
+(`setsid nohup ... < /dev/null` keeps ssh from hanging; `-u` makes the log appear live; the `[a]` keeps pkill from matching its own ssh shell.)
+
+From a terminal on the Jetson:
+
+| Command | What it does |
+|---|---|
+| `python3 -u arm_host.py ui` | the web page (served on 192.168.55.1:8000, the USB link only) |
+| `python3 -u arm_host.py shell` | type commands; `?` = status, `!` = stop |
+| `python3 -u arm_host.py run path.csv` | stream a toolpath file, Ctrl-C stops the arm |
+| `python3 -u arm_host.py status` | the state of the Mega and the Jetson as JSON |
+| add `--fake` | a simulated Mega, no hardware |
+| add `--port /dev/ttyACM0` | pick the port (default: the first one found) |
+
+Toolpath files: one point per line, `theta,r` or `theta,r,feed` (degrees, mm, percent), or a command like `T 30 R 5 F 50`. Lines starting with `#` are skipped.
+
+## The web page
+
+- STOP (top right): stops the arm at once and empties the Mega's queue (sends `!`). Works during a path.
+- Drawing: click points or freehand, shapes, real-shape or joint view, "straight lines in X/Y" splits segments into 1 mm pieces (the Mega plans across them, so they no longer cause stop-and-go). R0 is the pivot-to-tool distance at r = 0, a placeholder until measured; it only affects drawing.
+- Move: feed slider (percent of top speed, used by Run and the jog buttons), jog theta and r, go to a point, back to the start pose, clear an alarm, send any command.
+- Mega panel: state (idle, run, alarm, or "no status" if the Mega stops answering), live position (also the red ring on the drawing), queue fill, speed, alarm, switches, last event, limits and speeds read from the Mega, microstepping.
+- Jetson panel: temperature, CPU, memory, free disk, uptime, addresses.
+- Link panel: port, lines sent and received, ok and err counts, reply times (a long maximum is normal: when the queue is full the Mega holds its "ok" until there is room), status age, how many times the Mega restarted.
+
+## How the streaming works
+
+The host sends one point and waits for `ok`. `j_mega` answers `ok` as soon as the point is queued (31 moves of room), so the host keeps the queue topped up and the arm never waits for the Jetson. When the queue is full the `ok` waits until a move finishes; the host keeps waiting as long as the Mega's status says it is moving. `done` arrives when the queue is empty and the arm has stopped.
+
+## Tested (2026-10-27)
+
+Against the real `j_mega` firmware compiled for the laptop and running in real time behind a pseudo-terminal: status, config, a 182-point circle from rest (finishes exactly at its end point), STOP mid-path (queue emptied, arm stops and stays), jog, errors. On the Jetson's Python 3.6.9 with `--fake`: status (real Jetson temperature, memory, disk) and a full path run. Not yet tested with the real Mega and arm.

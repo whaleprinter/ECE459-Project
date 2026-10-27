@@ -19,7 +19,7 @@
 #define rampSteps 400
 
 // Mechanical specifications
-#define gearRatio 6.0
+#define gearRatio (96.0 / 13.0)   // 96T arm gear, 13T pinion
 #define screwLead 8.0
 
 // Conversions

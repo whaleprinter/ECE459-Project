@@ -40,8 +40,8 @@
 // Design numbers (what the mechanism should be)
 #define FULL_STEPS_PER_REV 200
 #define MICROSTEPS         16      // MS1/MS2/MS3 all HIGH on the A4988
-#define THETA_MOTOR_TEETH  15
-#define THETA_ARM_TEETH    90
+#define THETA_MOTOR_TEETH  13
+#define THETA_ARM_TEETH    96
 #define LEAD_SCREW_LEAD_MM 8.0f    // carriage travel per screw revolution
 
 // Calibration factors from step 3, 1.0 = trust the design numbers
@@ -53,15 +53,15 @@
 #define R_STEPS_PER_MM_MEASURED      0.0f
 
 // Normal speeds (about 70% of what the step 4 stall test found)
-#define THETA_SPEED_DEG_S 30.0f    // 1600 steps/s
+#define THETA_SPEED_DEG_S 30.0f    // 1969 steps/s
 #define R_SPEED_MM_S      2.5f     // 1000 steps/s
 #define MAX_STEP_RATE     20000.0f // steps/s, never asked for more than this
 
 // Ramps: every move starts and ends at the start speed and changes speed by
 // at most the acceleration
-#define THETA_ACCEL_DEG_S2 120.0f   // 6400 steps/s^2
+#define THETA_ACCEL_DEG_S2 120.0f   // 7877 steps/s^2
 #define R_ACCEL_MM_S2      20.0f    // 8000 steps/s^2
-#define THETA_START_DEG_S  5.0f     // 267 steps/s
+#define THETA_START_DEG_S  5.0f     // 328 steps/s
 #define R_START_MM_S       1.0f     // 400 steps/s
 
 // The ramp test
@@ -77,7 +77,7 @@
 #define STEPS_PER_MOTOR_REV (FULL_STEPS_PER_REV * MICROSTEPS)   // 3200
 
 constexpr float THETA_STEPS_PER_DEG_DESIGN =
-    (float)STEPS_PER_MOTOR_REV * THETA_ARM_TEETH / THETA_MOTOR_TEETH / 360.0f;   // 53.33
+    (float)STEPS_PER_MOTOR_REV * THETA_ARM_TEETH / THETA_MOTOR_TEETH / 360.0f;   // 65.64 with 96T/13T
 constexpr float R_STEPS_PER_MM_DESIGN = (float)STEPS_PER_MOTOR_REV / LEAD_SCREW_LEAD_MM;   // 400
 
 // What the sketch really uses

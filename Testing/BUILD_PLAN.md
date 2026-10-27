@@ -26,9 +26,9 @@ How we work:
 - [ ] **Step 1: move N steps.** `step01_move_steps/` (this file exists).
   Blocking `moveSteps(steps, delay)` for the theta motor on pins 2/3. Test: after reset it nudges, turns one revolution forward and one back; the tape mark on the shaft ends where it started. Done when one turn is exactly one turn and the direction is what you expect (else swap one coil's wires or flip the DIR level).
 - [ ] **Step 2: second motor, reusable function.** `step02_two_motors/` (this file exists).
-  `moveSteps(axis, steps, delay)` works for either motor (axis 0 = theta on pins 2/3, axis 1 = r on pins 4/5), with a direction-invert flag per axis. Test: theta does a nudge, one turn forward and one back, then r does the same, one motor at a time. Done when both motors do exactly one revolution on command. Careful: no limit switches yet, so start with the carriage away from both ends, and note one motor turn is 60 degrees of arm.
+  `moveSteps(axis, steps, delay)` works for either motor (axis 0 = theta on pins 2/3, axis 1 = r on pins 4/5), with a direction-invert flag per axis. Test: theta does a nudge, one turn forward and one back, then r does the same, one motor at a time. Done when both motors do exactly one revolution on command. Careful: no limit switches yet, so start with the carriage away from both ends, and note one motor turn is 48.75 degrees of arm.
 - [ ] **Step 3: real units.** `step03_units/` (this file exists).
-  `moveDegrees()` and `moveMM()` using the 6:1 gear and the lead screw. All tuning numbers are in one `TUNE` block: design numbers (teeth, screw lead), calibration factors, optional typed-in measured steps per degree / per mm, per-axis speeds and the test distances. The sketch runs the test move, waits so you can measure, and the header explains the factor formula (new factor = old x commanded / measured). Measure 90 degrees of the arm with a protractor and about 30 mm of carriage travel with a ruler or calipers. Confirm the screw's lead (8 mm or 2 mm?). Done when both are within about 0.5 degree / 0.2 mm; record the calibrated steps per degree and per mm.
+  `moveDegrees()` and `moveMM()` using the 96:13 gear and the lead screw. All tuning numbers are in one `TUNE` block: design numbers (teeth, screw lead), calibration factors, optional typed-in measured steps per degree / per mm, per-axis speeds and the test distances. The sketch runs the test move, waits so you can measure, and the header explains the factor formula (new factor = old x commanded / measured). Measure 90 degrees of the arm with a protractor and about 30 mm of carriage travel with a ruler or calipers. Confirm the screw's lead (8 mm or 2 mm?). Done when both are within about 0.5 degree / 0.2 mm; record the calibrated steps per degree and per mm.
 - [ ] **Step 4: speed limits.** `step04_speed/` (this file exists, replaces `max_safe_speed_testing_code`).
   Speeds are now in deg/s and mm/s, and every step is timed from `micros()` so the real speed matches the setting. The stall test repeats out-and-back moves with no ramps at `TEST_THETA_DEG_S` / `TEST_R_MM_S` and prints the speed it really ran at. Raise the test speed until it buzzes or the tape mark moves. Done when you have a safe maximum for each axis (about 70% of the stall speed) at 12 V, entered as `THETA_SPEED_DEG_S` / `R_SPEED_MM_S`.
 - [ ] **Step 5: acceleration ramps (one axis).** `step05_ramps/` (this file exists, replaces the ramp in `real_units_speed`).
@@ -43,8 +43,10 @@ How we work:
 
 ### Phase C: limit switches and homing
 
-- [ ] **Step 8: read the switches only (no motion).** Print the state of all four switches. Test: press each by hand, wiggle the wires, run a motor next to them. Done when each switch reads correctly and there are no false triggers.
-- [ ] **Step 9: move until a switch is hit.** One axis at a time, slow, stop on the switch. Test: touch the same switch 10 times. Done when the stop position repeats to within a few steps.
+- [ ] **Step 8: read the switches only (no motion).** `step08_switches/` (this file exists).
+  Four NC switches (`theta_min`, `theta_max`, `r_min`, `r_max`) on pins 22-25 with pull-ups and a 1 ms filter. Prints every press and release, `S` prints all states plus a "blip" count of too-short readings (bounce or noise). Moves don't react yet. Test: press each by hand, wiggle the wires, run moves with nothing touching the switches. Done when each switch reads correctly and there are no false triggers.
+- [ ] **Step 9: move until a switch is hit.** `step09_stop_on_switch/` (this file exists).
+  Every move stops on the switch it is heading for, and stops with "err wrong switch" if the switch behind it gets pressed (swapped pins or wrong DIR_INVERT). `TOUCH R+ 10` seeks a switch slowly 10 times and prints the spread. Test by hand first (press each switch mid-move), then TOUCH each switch 10 times. Done when every switch stops the right direction and the stop position repeats to within a few steps.
 - [ ] **Step 10: homing sequence.** r first (out to its switch), then theta (to 0 degrees), back-off, slow touch, pull-off, then the rest position on the left. Add soft limits, `HOME` and `PARK`. Done when `HOME` from any start position ends in the same rest position every time.
 - [ ] **Step 11: hard-limit alarm.** A switch hit during a normal move stops everything and refuses further moves until `HOME`. Test by pressing a switch by hand mid-move. Done when it stops at once and recovers after `HOME`.
 
@@ -66,9 +68,9 @@ How we work:
 | What | Value | Measured in step |
 |---|---|---|
 | Steps per motor revolution (200 x 16, A4988) | 3200 | 1 |
-| Steps per degree of arm | | 3 |
-| Steps per mm of carriage | | 3 |
-| Lead screw lead (mm per revolution) | | 3 |
+| Steps per degree of arm | 65.10 (theta at 1/16, factor 0.9917: T 90 moved 90.5 to 91 deg on 2026-10-27) | 3 |
+| Steps per mm of carriage | 200 (r at 1/8; R 20 moved 20.0 mm on 2026-10-27, factor 1.0) | 3 |
+| Lead screw lead (mm per revolution) | 8 mm (confirmed by the R 20 test) | 3 |
 | Theta max safe speed (steps/s or deg/s) | | 4 |
 | r max safe speed (steps/s or mm/s) | | 4 |
 | Theta acceleration | | 5 |

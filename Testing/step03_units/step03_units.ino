@@ -48,8 +48,8 @@
 // Design numbers (what the mechanism should be)
 #define FULL_STEPS_PER_REV 200
 #define MICROSTEPS         16      // MS1/MS2/MS3 all HIGH on the A4988
-#define THETA_MOTOR_TEETH  15
-#define THETA_ARM_TEETH    90
+#define THETA_MOTOR_TEETH  13
+#define THETA_ARM_TEETH    96
 #define LEAD_SCREW_LEAD_MM 8.0f    // carriage travel per screw revolution
 
 // Calibration factors, 1.0 = trust the design numbers, see the steps above
@@ -76,7 +76,7 @@
 #define STEPS_PER_MOTOR_REV (FULL_STEPS_PER_REV * MICROSTEPS)   // 3200
 
 constexpr float THETA_STEPS_PER_DEG_DESIGN =
-    (float)STEPS_PER_MOTOR_REV * THETA_ARM_TEETH / THETA_MOTOR_TEETH / 360.0f;   // 53.33
+    (float)STEPS_PER_MOTOR_REV * THETA_ARM_TEETH / THETA_MOTOR_TEETH / 360.0f;   // 65.64 with 96T/13T
 constexpr float R_STEPS_PER_MM_DESIGN = (float)STEPS_PER_MOTOR_REV / LEAD_SCREW_LEAD_MM;   // 400
 
 // What the sketch really uses

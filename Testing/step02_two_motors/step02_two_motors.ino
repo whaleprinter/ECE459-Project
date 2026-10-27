@@ -14,7 +14,7 @@
    piece of tape on both to check.
 
    Careful, there are no limit switches yet:
-   - with the arm attached one motor turn is 60 degrees of arm (6:1 gear),
+   - with the arm attached one motor turn is 48.75 degrees of arm (96:13 gear),
      so clear the area first
    - with the carriage attached one motor turn moves it one screw lead
      (8 mm), so start with the carriage away from both ends */

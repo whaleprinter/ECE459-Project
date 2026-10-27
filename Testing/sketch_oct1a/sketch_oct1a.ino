@@ -79,10 +79,10 @@
 #define FULL_STEPS_PER_REV 200
 #define MICROSTEPS         32        // M0/M1/M2 all HIGH on the DRV8825
 #define STEPS_PER_MOTOR_REV (FULL_STEPS_PER_REV * MICROSTEPS)  // 6400, was stepsPerRevolution
-#define THETA_GEAR_RATIO   (90.0f / 15.0f)   // 90 teeth on the arm, 15 on the motor
+#define THETA_GEAR_RATIO   (96.0f / 13.0f)   // 96 teeth on the arm, 13 on the motor
 #define LEAD_SCREW_LEAD_MM 8.0f              // carriage travel per screw revolution
 
-constexpr float STEPS_PER_DEG = STEPS_PER_MOTOR_REV * THETA_GEAR_RATIO / 360.0f;  // 106.67
+constexpr float STEPS_PER_DEG = STEPS_PER_MOTOR_REV * THETA_GEAR_RATIO / 360.0f;  // 131.28 at 1/32
 constexpr float STEPS_PER_MM  = STEPS_PER_MOTOR_REV / LEAD_SCREW_LEAD_MM;         // 800
 
 // ---- Workspace ----

@@ -6,9 +6,15 @@
    Host -> Mega, one line each (115200 baud), wait for "ok" or "err":
      HOME                     home both axes (r first, then theta)
      HOME_T, HOME_R           home one axis
+     MEASURE_T                find the right theta switch (theta homed first)
+                              and use the point 2 deg short of it as the theta
+                              maximum; saved in EEPROM, so it survives resets
+     TMAX <deg>               set the theta maximum by hand (saved); TMAX
+                              alone goes back to TEMP_THETA_MAX_DEG
      T <deg> R <mm> F <pct>   queue a move; any can be left out (a missing
                               axis stays, F stays until changed, default 100)
      P                        position: theta X deg (N steps), r Y mm (N steps)
+                              (r is the distance from the center)
      I                        config line (limits, speeds, steps per unit)
      CLEAR                    clear a limit switch alarm
    One character, handled at once, no Enter needed:
@@ -27,21 +33,26 @@
    sees the book). theta homes to theta_min, the switch on the left (pin 8):
    fast toward it at HOME_SEEK_SPEED, back off HOME_BACKOFF, touch it again
    slowly at HOME_TOUCH_SPEED, call that point THETA_HOME_DEG (0), and pull
-   off HOME_PULLOFF (ending at 2 deg). r has no switch yet, so HOME_R makes
-   the carriage's current position r = 0: place it by hand first. HOME
+   off HOME_PULLOFF (ending at 2 deg). r is the distance from the center
+   (the pivot axis) and has no switch yet, so HOME_R makes the carriage's
+   current position r = 0: place it at the center by hand first. HOME
    answers "ok" when it is finished, or "err home ..." (switch not found,
    stuck, !, an alarm). A limit switch alarm un-homes its axis.
 
-   Limit switches: normally closed, between the pin and GND. During a move
+   Limit switches: normally closed, between the pin and GND. theta has one
+   at each end of its sweep (theta_min pin 8 on the left, theta_max pin 9
+   on the right, equidistant from the machine's center line); r has none
+   yet. The theta maximum is TEMP_THETA_MAX_DEG until MEASURE_T has been
+   run once; after that the measured value is used (it is in the config
+   line, and MEASURE_T prints the middle of the sweep). During a move
    each axis watches both of its switches:
    - the switch it is heading for pressed: "ALARM limit <switch>"
    - the switch behind it pressed, or a switch it is moving away from that
      doesn't open within LIMIT_RELEASE_DEG: "ALARM wrong_switch <switch>",
      which means the pins are the other way round
    Either stops everything at once and refuses moves until CLEAR (then HOME
-   again). When the second theta switch (right side) is installed, set
-   LIMIT_THETA_MAX_PIN to 9: nothing else changes. Until then pin 9 must
-   stay -1, an unconnected normally closed input reads as pressed.
+   again). A switch that isn't fitted must be -1: an unconnected normally
+   closed input reads as pressed.
 
    Careful: keep a hand near the power the first few times HOME runs, and
    leave at least 5 deg of free travel past each switch.  */
@@ -49,6 +60,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <ctype.h>
+#include <EEPROM.h>
 
 // Define stepper motor connections:
 // theta motor: same pins as the original sketch
@@ -131,17 +143,19 @@
 
 // Soft limits for every move, in the homed frame: theta 0 is where the
 // theta_min switch trips (on the left; positive theta moves left to right),
-// r 0 is where the carriage was when HOME_R ran (r has no switch yet).
+// r is the distance from the center (the pivot axis); HOME_R sets r = 0, so
+// place the carriage at the center first (r has no switch yet).
 #define TEMP_THETA_MIN_DEG 2.0f     // the pull-off point after homing, just off the switch
-#define TEMP_THETA_MAX_DEG 120.0f   // measure the real sweep after homing and set this
+#define TEMP_THETA_MAX_DEG 151.88f  // Sweep max 2026-10-28: theta_max trips at 153.880, middle 76.940; used until MEASURE_T or TMAX saves one (TMAX alone goes back to this)
 #define TEMP_R_MIN_MM      0.0f
-#define TEMP_R_MAX_MM      190.0f   // the whole safe r travel, measured 2026-10-27
+#define TEMP_R_MAX_MM      144.59f  // furthest r from the center, measured 2026-10-28
 #define LIMIT_TOL          0.01f    // deg or mm a target may be outside a limit (rounding), it is clamped
+#define THETA_MAX_LIMIT    thetaMaxLimit        // MEASURE_T and TMAX can change it
 
 // Limit switches (from step 8): pin numbers, -1 = not fitted. Wire each NC
 // switch between its pin and GND, the pins use the internal pull-ups.
 #define LIMIT_THETA_MIN_PIN 8    // left end of the sweep (low angle), the theta home switch
-#define LIMIT_THETA_MAX_PIN -1   // right end: set to 9 once the second switch is installed
+#define LIMIT_THETA_MAX_PIN 9    // right end of the sweep
 #define LIMIT_R_MIN_PIN     -1   // carriage at the inner end, was 24
 #define LIMIT_R_MAX_PIN     -1   // carriage fully extended, was 25
 #define LIMIT_NC            1    // 1 = normally closed (C + NC terminals), 0 = normally open (C + NO)
@@ -283,6 +297,11 @@ uint8_t homeAxes[2], homeAxisCount = 0, homeIdx = 0;   // the axes being homed, 
 const char *const axisName[2] = { "theta", "r" };
 const char *const axisUnit[2] = { "deg", "mm" };
 const int8_t homeDir[2] = { THETA_HOME_DIR, R_HOME_DIR };
+bool measuring = false;               // MEASURE_T: homing's moves, toward theta_max, nothing re-set
+float measuredTrip = 0;               // theta where theta_max tripped
+float thetaMaxLimit = TEMP_THETA_MAX_DEG;   // the theta soft maximum in use (MEASURE_T sets it)
+const int EEPROM_THETA_MAX = 0;       // where MEASURE_T saves it
+const uint16_t EEPROM_MAGIC = 0x5A31;
 const float homePos[2] = { THETA_HOME_DEG, R_HOME_MM };
 char line[LINE_LEN];
 int lineLen = 0;
@@ -677,7 +696,7 @@ void printConfig() {
   Serial.print("config theta_min=");
   Serial.print(TEMP_THETA_MIN_DEG, 3);
   Serial.print(" theta_max=");
-  Serial.print(TEMP_THETA_MAX_DEG, 3);
+  Serial.print(thetaMaxLimit, 3);
   Serial.print(" r_min=");
   Serial.print(TEMP_R_MIN_MM, 3);
   Serial.print(" r_max=");
@@ -755,6 +774,7 @@ void serviceAlarm() {
   homed[(sw - 1) / 2] = false;   // a switch hit means its axis lost track: home it again
   if (homeState != H_IDLE) {
     homeState = H_IDLE;
+    measuring = false;
     Serial.println("err home stopped by a limit switch alarm");
   }
 }
@@ -802,8 +822,9 @@ void failHome(const char *why) {
   int a = homeAxes[homeIdx];
   haltMotion();
   homeState = H_IDLE;
-  homed[a] = false;
-  Serial.print("err home ");
+  if (measuring) measuring = false;   // a failed measurement leaves theta homed
+  else homed[a] = false;
+  Serial.print(homed[a] ? "err measure " : "err home ");
   Serial.print(axisName[a]);
   Serial.print(": ");
   Serial.println(why);
@@ -826,14 +847,74 @@ void printAxisAt(int a) {
   Serial.print(axisUnit[a]);
 }
 
+// MEASURE_T found the max switch: use the point HOME_PULLOFF short of it as
+// the theta maximum, and save it so it survives a reset
+void finishMeasure() {
+  measuring = false;
+  homeState = H_IDLE;
+  thetaMaxLimit = measuredTrip - HOME_PULLOFF[AXIS_THETA];
+  EEPROM.put(EEPROM_THETA_MAX, EEPROM_MAGIC);
+  EEPROM.put(EEPROM_THETA_MAX + 2, thetaMaxLimit);
+  Serial.print("# measured: theta_max trips at ");
+  Serial.print(measuredTrip, 3);
+  Serial.print(" deg, so the switches are ");
+  Serial.print(measuredTrip - THETA_HOME_DEG, 3);
+  Serial.print(" deg apart and the middle of the sweep is at ");
+  Serial.print((measuredTrip + THETA_HOME_DEG) / 2, 3);
+  Serial.println(" deg");
+  Serial.print("# theta is now limited to ");
+  Serial.print(TEMP_THETA_MIN_DEG, 3);
+  Serial.print(" .. ");
+  Serial.print(thetaMaxLimit, 3);
+  Serial.println(" deg (saved, kept after a reset; send I for the new config line)");
+  Serial.print("# to make it the default in the code: #define TEMP_THETA_MAX_DEG ");
+  Serial.print(thetaMaxLimit, 3);
+  Serial.println("f");
+  Serial.println("ok");   // the answer to MEASURE_T
+}
+
+// TMAX <deg>: set the theta maximum by hand and save it. TMAX alone forgets
+// the saved one and goes back to TEMP_THETA_MAX_DEG.
+void setThetaMax(const char *arg) {
+  while (*arg == ' ') arg++;
+  if (*arg == '\0') {
+    thetaMaxLimit = TEMP_THETA_MAX_DEG;
+    EEPROM.put(EEPROM_THETA_MAX, (uint16_t)0);
+  } else {
+    char *end;
+    float v = strtod(arg, &end);
+    if (end == arg || *end != '\0') { Serial.println("err bad number"); return; }
+    if (!(v > TEMP_THETA_MIN_DEG + 5) || v >= 360) { Serial.println("err theta max out of range"); return; }
+    if (measuredTrip > 0 && v > measuredTrip - 0.5f) { Serial.println("err theta max at or past the theta_max switch"); return; }
+    thetaMaxLimit = v;
+    EEPROM.put(EEPROM_THETA_MAX, EEPROM_MAGIC);
+    EEPROM.put(EEPROM_THETA_MAX + 2, thetaMaxLimit);
+  }
+  Serial.print("# theta is now limited to ");
+  Serial.print(TEMP_THETA_MIN_DEG, 3);
+  Serial.print(" .. ");
+  Serial.print(thetaMaxLimit, 3);
+  Serial.println(*arg ? " deg (saved)" : " deg (TEMP_THETA_MAX_DEG, nothing saved)");
+  Serial.println("ok");
+}
+
+// The theta maximum saved by the last MEASURE_T, if there is one
+void loadThetaMax() {
+  uint16_t magic;
+  float v;
+  EEPROM.get(EEPROM_THETA_MAX, magic);
+  EEPROM.get(EEPROM_THETA_MAX + 2, v);
+  if (magic == EEPROM_MAGIC && isfinite(v) && v > TEMP_THETA_MIN_DEG + 5 && v < 360) thetaMaxLimit = v;
+}
+
 // Homing, one stage each time the motors are idle (called from loop):
 // fast to the switch, back off, slowly touch it again, set the position,
 // pull off. Every line printed on the way starts with "#".
 void serviceHoming() {
   if (homeState == H_IDLE || !motionIdle()) return;
   int a = homeAxes[homeIdx];
-  int8_t s = homeDir[a];
-  uint8_t sw = homeSwitch(a);
+  int8_t s = measuring ? 1 : homeDir[a];                  // MEASURE_T goes the other way...
+  uint8_t sw = measuring ? a * 2 + 1 : homeSwitch(a);     // ...to the max switch
   noInterrupts();
   bool hit = homeHit;
   homeHit = false;
@@ -853,7 +934,7 @@ void serviceHoming() {
         nextHomeAxis();
         return;
       }
-      Serial.print("# homing ");
+      Serial.print(measuring ? "# measuring " : "# homing ");
       Serial.print(axisName[a]);
       Serial.print(" toward ");
       Serial.println(limitName[sw]);
@@ -882,12 +963,22 @@ void serviceHoming() {
       break;
     case H_TOUCH:                        // this touch is the reference
       if (!hit) { failHome("switch not found on the slow touch"); return; }
-      setAxisPosition(a, homePos[a]);
+      if (measuring) {
+        long t, r;
+        readPosition(t, r);
+        measuredTrip = stepsToTheta(t);
+      } else {
+        setAxisPosition(a, homePos[a]);
+      }
       homeMove(a, -s * HOME_PULLOFF[a], HOME_TOUCH_SPEED[a], false);
       homeState = H_PULLOFF;
       break;
     case H_PULLOFF:
       if (limitPressed(sw)) { failHome("switch still pressed after pulling off, make HOME_PULLOFF bigger"); return; }
+      if (measuring) {
+        finishMeasure();
+        return;
+      }
       homed[a] = true;
       Serial.print("# homed ");
       Serial.print(axisName[a]);
@@ -926,6 +1017,23 @@ void processCommand(char *command) {
     if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
     if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
     startHoming(!homeR, !homeT);   // "ok" when it is finished
+    return;
+  }
+  if (strcmp(command, "MEASURE_T") == 0) {
+    if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
+    if (!homed[AXIS_THETA]) { Serial.println("err theta not homed, send HOME or HOME_T"); return; }
+    if (limitMask[AXIS_THETA * 2 + 1] == 0) { Serial.println("err theta_max switch not fitted (LIMIT_THETA_MAX_PIN)"); return; }
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    homeAxes[0] = AXIS_THETA;
+    homeAxisCount = 1;
+    homeIdx = 0;
+    measuring = true;
+    homeState = H_START;   // "ok" when it is finished
+    return;
+  }
+  if (strncmp(command, "TMAX", 4) == 0 && (command[4] == ' ' || command[4] == '\0')) {
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    setThetaMax(command + 4);
     return;
   }
   if (strcmp(command, "CLEAR") == 0) {
@@ -982,7 +1090,7 @@ void processCommand(char *command) {
     return;
   }
   // a hair outside a limit (rounding to whole steps) is clamped, not refused
-  if (hasTheta && (theta < TEMP_THETA_MIN_DEG - LIMIT_TOL || theta > TEMP_THETA_MAX_DEG + LIMIT_TOL)) {
+  if (hasTheta && (theta < TEMP_THETA_MIN_DEG - LIMIT_TOL || theta > THETA_MAX_LIMIT + LIMIT_TOL)) {
     Serial.println("err theta out of range");
     return;
   }
@@ -990,7 +1098,7 @@ void processCommand(char *command) {
     Serial.println("err r out of range");
     return;
   }
-  theta = constrain(theta, TEMP_THETA_MIN_DEG, TEMP_THETA_MAX_DEG);
+  theta = constrain(theta, TEMP_THETA_MIN_DEG, THETA_MAX_LIMIT);
   r = constrain(r, TEMP_R_MIN_MM, TEMP_R_MAX_MM);
   if (hasF && (f < 1.0f || f > 100.0f)) {
     Serial.println("err feed must be 1 to 100");
@@ -1013,9 +1121,10 @@ void pollSerial() {
       Serial.read();
       haltMotion();
       if (homeState != H_IDLE) {   // homing cut short: that axis is not homed
-        homed[homeAxes[homeIdx]] = false;
+        if (!measuring) homed[homeAxes[homeIdx]] = false;   // a measurement keeps it
+        Serial.println(measuring ? "err measure stopped" : "err home stopped");
         homeState = H_IDLE;
-        Serial.println("err home stopped");
+        measuring = false;
       }
       Serial.println("stopped");
       continue;
@@ -1055,6 +1164,7 @@ void setup() {
   pinMode(LED_PIN, OUTPUT);
   for (int axis = 0; axis < 2; axis++) initAxis(axis);
   for (int sw = 0; sw < 4; sw++) initLimit(sw);
+  loadThetaMax();
 
   // Timer1 in CTC mode, no prescaler, interrupt every 1/STEP_TICK_HZ seconds
   noInterrupts();

@@ -99,8 +99,9 @@
 #define TEMP_THETA_MIN_DEG 0.0f
 #define TEMP_THETA_MAX_DEG 120.0f   // the real sweep is under 180 deg
 #define TEMP_R_MIN_MM      0.0f
-#define TEMP_R_MAX_MM      190.0f   // the whole safe r travel, measured 2026-10-27
+#define TEMP_R_MAX_MM      144.59f  // furthest r from the center, measured 2026-10-28
 #define LIMIT_TOL          0.01f    // deg or mm a target may be outside a limit (rounding), it is clamped
+#define THETA_MAX_LIMIT    TEMP_THETA_MAX_DEG
 
 // ---- Step generator and queue ----
 #define STEP_TICK_HZ   25000UL      // Timer1 interrupt rate, max step rate per axis = half of this
@@ -499,7 +500,7 @@ void processCommand(char *command) {
   }
 
   // a hair outside a limit (rounding to whole steps) is clamped, not refused
-  if (hasTheta && (theta < TEMP_THETA_MIN_DEG - LIMIT_TOL || theta > TEMP_THETA_MAX_DEG + LIMIT_TOL)) {
+  if (hasTheta && (theta < TEMP_THETA_MIN_DEG - LIMIT_TOL || theta > THETA_MAX_LIMIT + LIMIT_TOL)) {
     Serial.println("err theta out of range");
     return;
   }
@@ -507,7 +508,7 @@ void processCommand(char *command) {
     Serial.println("err r out of range");
     return;
   }
-  theta = constrain(theta, TEMP_THETA_MIN_DEG, TEMP_THETA_MAX_DEG);
+  theta = constrain(theta, TEMP_THETA_MIN_DEG, THETA_MAX_LIMIT);
   r = constrain(r, TEMP_R_MIN_MM, TEMP_R_MAX_MM);
   queueMove(theta, r, 100.0f);
   Serial.println("ok");   // queued, not finished: "done" says when the arm stops

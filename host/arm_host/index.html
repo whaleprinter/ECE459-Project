@@ -93,7 +93,7 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
     <div class="row">
       <label title="Splits X/Y segments into as few pieces as needed to stay within 0.2 mm of the straight line. Off: the arm moves linearly in (θ, r) between points, which curves around the pivot. θ-only and r-only segments are never split."><input type="checkbox" id="straight" checked> straight lines in X/Y</label>
       <label>R0 <input type="number" id="r0" step="1"> mm</label>
-      <span class="hint">R0 = pivot to tool at r = 0 (placeholder until measured)</span>
+      <span class="hint">R0 = pivot to tool at r = 0 (0: r is measured from the center)</span>
     </div>
     <div class="row">
       <span>Shapes</span>
@@ -139,8 +139,16 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
         <span>Home</span>
         <button id="homeAll" class="primary" title="HOME: r where it stands, then theta to its left switch">Both</button>
         <button id="homeT" title="HOME_T: theta to its left switch">θ</button>
-        <button id="homeR" title="HOME_R: r has no switch yet, so its current position becomes r = 0">r</button>
+        <button id="homeR" title="HOME_R: r has no switch yet, so its current position becomes r = 0 (put the carriage at the center first)">r</button>
       </div>
+      <div class="row">
+        <span>θ max</span>
+        <button id="measure" title="MEASURE_T: with θ homed, sweeps right to the θ_max switch and sets the θ maximum 2° short of it (saved on the Mega)">Sweep max</button>
+        <input type="number" id="tmax" step="0.1" title="θ maximum in degrees">
+        <button id="setTmax" title="TMAX: use this θ maximum (saved on the Mega, kept after a reset)">Set</button>
+        <button id="resetTmax" title="TMAX alone: forget the saved value, use TEMP_THETA_MAX_DEG from the code">Code value</button>
+      </div>
+      <div class="row hint" id="sweepInfo" style="display:block"></div>
       <div class="row">
         <span>Feed</span><input type="range" id="feed" min="5" max="100" step="5" value="100"><b id="feedVal">100%</b>
       </div>
@@ -488,6 +496,23 @@ function home(axes) { notice(`homing ${axes === "all" ? "both axes" : axes === "
 $("homeAll").onclick = () => home("all");
 $("homeT").onclick = () => home("T");
 $("homeR").onclick = () => home("R");
+$("measure").onclick = () => {
+  notice("sweeping θ right to its switch… (STOP aborts)");
+  act(async () => {
+    const res = await api("/api/measure", {});
+    const m = res.measured;
+    if (m) notice(`θ_max switch at ${m.trip.toFixed(3)}°, θ max saved as ${m.theta_max.toFixed(3)}°, middle of the sweep ${m.middle.toFixed(3)}°`);
+    tmaxEdited = false;
+  });
+};
+let tmaxEdited = false;
+$("tmax").oninput = () => { tmaxEdited = true; };
+$("setTmax").onclick = () => {
+  const v = parseFloat($("tmax").value);
+  if (!isFinite(v)) return notice("type a θ maximum in degrees first");
+  act(async () => { const res = await api("/api/theta_max", { theta_max: v }); tmaxEdited = false; notice(`θ max is now ${res.theta_max}°`); });
+};
+$("resetTmax").onclick = () => act(async () => { const res = await api("/api/theta_max", {}); tmaxEdited = false; notice(`θ max back to the code's value, ${res.theta_max}°`); });
 async function send(line) { act(() => api("/api/command", { line })); }
 $("send").onclick = () => { if ($("cmd").value.trim()) send($("cmd").value.trim()); };
 $("cmd").onkeydown = e => { if (e.key === "Enter") $("send").click(); };
@@ -527,6 +552,11 @@ function render() {
   $("mAlarm").textContent = connected ? (st.alarm || m.alarm || "none") : "-";
   $("mLimits").textContent = connected ? (st.limits === "off" ? "not fitted" : (st.limits || "-")) : "-";
   $("mEvent").textContent = m ? (m.last_event || "-") : "-";
+  if (!tmaxEdited && document.activeElement !== $("tmax")) $("tmax").value = cfg ? cfg.theta_max : "";
+  const ms = m && m.measured;
+  $("sweepInfo").textContent = !ms ? "Sweep max: home θ first; the arm goes right until the θ_max switch trips." :
+    `Swept at ${ms.time}: switch at ${ms.trip.toFixed(3)}°, switches ${ms.span.toFixed(3)}° apart, middle ${ms.middle.toFixed(3)}°` +
+    (ms.theta_max !== undefined ? `, θ max ${ms.theta_max.toFixed(3)}°. In the code: #define TEMP_THETA_MAX_DEG ${ms.theta_max.toFixed(3)}f` : "");
   $("mCfg").textContent = cfg ? `θ ${cfg.theta_min}–${cfg.theta_max}°  r ${cfg.r_min}–${cfg.r_max} mm  top ${cfg.theta_speed}°/s, ${cfg.r_speed} mm/s` : "-";
   const micro = m ? m.firmware.find(l => l.startsWith("microstepping")) : null;
   $("mFw").textContent = !m ? "-" : micro ? micro.replace("microstepping: ", "") : m.config_from_mega ? "j_mega (config received)" : "unknown sketch";
@@ -565,7 +595,7 @@ function render() {
   $("stop").disabled = !connected;
   $("disconnect").disabled = !connected || busy;
   const homing = st.state === "homing";
-  for (const id of ["send", "goto", "home", "clearAlarm", "homeAll", "homeT", "homeR"]) $(id).disabled = !connected || busy || homing;
+  for (const id of ["send", "goto", "home", "clearAlarm", "homeAll", "homeT", "homeR", "measure", "setTmax", "resetTmax"]) $(id).disabled = !connected || busy || homing;
   document.querySelectorAll("[data-jog]").forEach(b => b.disabled = !connected || busy);
   // the connected port is always listed, and selected
   const ports = s.ports.slice();

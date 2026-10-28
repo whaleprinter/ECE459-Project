@@ -4,6 +4,8 @@
 Talks to the Mega over USB serial (115200 baud) with the j_mega protocol:
   "T <deg> R <mm> F <pct>"  queue a move, answered "ok" as soon as it is queued
   "HOME", "HOME_T", "HOME_R"  home both axes or one ("ok" when finished)
+  "MEASURE_T"               find the right theta switch, set the theta maximum
+  "TMAX <deg>", "TMAX"      set the theta maximum by hand / back to the code's value
   "P", "I", "CLEAR"         position, config line, clear an alarm
   "?" and "!"               one character, no newline: status line, stop now
 The Mega also sends "done" (queue empty and stopped), "stopped" (after !),
@@ -52,16 +54,16 @@ except ImportError:   # pragma: no cover
 # Used only until the Mega's "config" line arrives (j_mega sends it at
 # startup and on "I"), and by the fake Mega.
 DEFAULT_CONFIG = {
-    "theta_min": 0.0, "theta_max": 120.0, "r_min": 0.0, "r_max": 190.0,
+    "theta_min": 2.0, "theta_max": 151.88, "r_min": 0.0, "r_max": 144.59,
     "theta_speed": 40.0, "r_speed": 40.0, "theta_accel": 120.0, "r_accel": 150.0,
     "theta_start": 5.0, "r_start": 2.0, "theta_steps_per_deg": 65.096, "r_steps_per_mm": 200.0,
     "queue": 31, "switches": 0,
 }
 
-# Distance from the pivot to the tool when the carriage is at r = 0. Only
-# used to draw the real shape and to turn X/Y shapes into (theta, r).
-# Placeholder until it is measured.
-R0_MM = 60.0
+# Distance from the pivot to the tool when the carriage is at r = 0. r is
+# measured from the center (HOME_R is sent with the carriage at the center),
+# so this is 0. Only used to draw the real shape and X/Y shapes.
+R0_MM = 0.0
 
 BAUD = 115200
 READY_TIMEOUT_S = 4.0        # the Mega resets when the port opens
@@ -168,7 +170,7 @@ class FakeMega:
         self.lock = threading.Lock()
         self.alive = True
         for line in ["ready", "microstepping: theta 1/16 (65.10 steps/deg), r 1/8 (200.00 steps/mm)", self._config(),
-                     "# switches: theta_min released, theta_max not fitted, r_min not fitted, r_max not fitted",
+                     "# switches: theta_min released, theta_max released, r_min not fitted, r_max not fitted",
                      "# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R"]:
             self.out.put(line)
         threading.Thread(target=self._motion, daemon=True).start()
@@ -177,7 +179,7 @@ class FakeMega:
         c = self.cfg
         keys = ["theta_min", "theta_max", "r_min", "r_max", "theta_speed", "r_speed", "theta_accel", "r_accel",
                 "theta_start", "r_start", "theta_steps_per_deg", "r_steps_per_mm"]
-        return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 switches=1 theta_home=switch r_home=manual"
+        return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 switches=2 theta_home=switch r_home=manual"
 
     def _position(self):
         t, r = self.pos
@@ -219,6 +221,30 @@ class FakeMega:
         elif line == "I":
             self.out.put(self._config())
         elif line == "CLEAR":
+            self.out.put("ok")
+        elif line == "MEASURE_T":
+            if not self.homed[0]:
+                self.out.put("err theta not homed, send HOME or HOME_T")
+                return
+            self.out.put("# measuring theta toward theta_max")
+            self.out.put("# measured: theta_max trips at 130.000 deg, so the switches are 130.000 deg apart and the middle of the sweep is at 65.000 deg")
+            self.cfg["theta_max"] = 128.0
+            self.pos[0] = 128.0
+            self.out.put("# theta is now limited to 2.000 .. 128.000 deg (saved, kept after a reset; send I for the new config line)")
+            self.out.put("# to make it the default in the code: #define TEMP_THETA_MAX_DEG 128.000f")
+            self.out.put("ok")
+        elif line == "TMAX" or line.startswith("TMAX "):
+            arg = line[4:].strip()
+            try:
+                v = float(arg) if arg else 120.0
+            except ValueError:
+                self.out.put("err bad number")
+                return
+            if not 7.0 < v < 360.0:
+                self.out.put("err theta max out of range")
+                return
+            self.cfg["theta_max"] = v
+            self.out.put("# theta is now limited to 2.000 .. %.3f deg" % v)
             self.out.put("ok")
         elif line in ("HOME", "HOME_T", "HOME_R"):
             if self.moves or self.moving:
@@ -336,6 +362,7 @@ class MegaLink:
         self.status = {}
         self.status_time = 0.0
         self.last_event = ""
+        self.measured = None                    # the last MEASURE_T result
         self.done_count = 0
         self.alarm = None
         self.reboots = 0
@@ -415,6 +442,12 @@ class MegaLink:
                 self.log("< " + line)
                 if line.startswith("# homed") or line.startswith("# not homed"):
                     self.last_event = line[2:]
+                m = re.match(r"# measured: theta_max trips at ([-\d.]+) deg, so the switches are ([-\d.]+) deg apart"
+                             r" and the middle of the sweep is at ([-\d.]+)", line)
+                if m:
+                    self.measured = {"trip": float(m.group(1)), "span": float(m.group(2)),
+                                     "middle": float(m.group(3)), "time": time.strftime("%H:%M:%S")}
+                    self.last_event = line[2:]
                 continue
             self.replies.put(line)
 
@@ -492,7 +525,8 @@ class MegaLink:
                 self.stats["ok"] += 1
             elif reply.startswith("err"):
                 self.stats["err"] += 1
-            if (not line.startswith(("T", "R", "F")) or reply != "ok") and not reply.startswith("config"):
+            is_move = line.startswith(("T", "R", "F")) and not line.startswith("TMAX")
+            if (not is_move or reply != "ok") and not reply.startswith("config"):
                 self.log("< " + reply)   # config lines are logged by the reader
             return reply
 
@@ -515,6 +549,27 @@ class MegaLink:
     def stop(self):
         self.realtime("!")
 
+    def measure_theta(self):
+        """MEASURE_T: finds the right theta switch and sets the theta maximum,
+        then reads the new config line."""
+        self.measured = None
+        reply = self.send("MEASURE_T", timeout=HOME_TIMEOUT_S)
+        if reply != "ok":
+            raise LinkError(reply)
+        self.send("I")
+        if self.measured:
+            self.measured["theta_max"] = self.config["theta_max"]
+        return self.measured
+
+    def set_theta_max(self, value=None):
+        """TMAX: sets the theta maximum by hand (saved on the Mega), or with
+        None goes back to the value in the code. Then reads the config line."""
+        reply = self.send("TMAX" if value is None else "TMAX %.3f" % value)
+        if reply != "ok":
+            raise LinkError(reply)
+        self.send("I")
+        return self.config["theta_max"]
+
     def home(self, which="all"):
         """Homes both axes ("all") or one ("T", "R"). Returns when it is finished."""
         line = {"all": "HOME", "T": "HOME_T", "R": "HOME_R"}[which]
@@ -529,6 +584,7 @@ class MegaLink:
             "config_from_mega": self.config_from_mega, "firmware": self.firmware,
             "status": self.status, "status_age_s": round(age, 2) if age is not None else None,
             "last_event": self.last_event, "alarm": self.alarm, "reboots": self.reboots,
+            "measured": self.measured,
             "stats": dict(self.stats, uptime_s=round(time.time() - self.stats["connected_at"])),
         }
 
@@ -731,7 +787,7 @@ class PathRunner:
 # ---------- command line ----------
 
 def cmd_shell(link):
-    print("type commands (HOME, HOME_T, HOME_R, T 30 R 5 F 50, P, I, CLEAR); ? = status, ! = stop; empty line or Ctrl-D quits")
+    print("type commands (HOME, HOME_T, HOME_R, MEASURE_T, T 30 R 5 F 50, P, I, CLEAR); ? = status, ! = stop; empty line or Ctrl-D quits")
     while True:
         try:
             line = input("> ").strip()
@@ -881,6 +937,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             elif self.path == "/api/command":
                 self._send(200, {"reply": s.need_idle().send(str(body["line"]).strip())})
+            elif self.path == "/api/measure":
+                self._send(200, {"ok": True, "measured": s.need_idle().measure_theta()})
+            elif self.path == "/api/theta_max":
+                v = body.get("theta_max")
+                self._send(200, {"ok": True, "theta_max": s.need_idle().set_theta_max(None if v is None else float(v))})
             elif self.path == "/api/home":
                 s.need_idle().home(str(body.get("axes", "all")))
                 self._send(200, {"ok": True})

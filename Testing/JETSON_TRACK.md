@@ -44,6 +44,9 @@ Host to Mega, one line each, wait for `ok` or `err ...` before the next:
 | `P` | position: `theta 12.345 deg (803 steps), r 4.000 mm (800 steps)` |
 | `I` | config line (limits, speeds, steps per unit) |
 | `CLEAR` | clear an alarm |
+| `HOME`, `HOME_T`, `HOME_R` | home both axes or one (`ok` when finished) |
+| `MEASURE_T` | with theta homed, sweep right to the `theta_max` switch and save the point 2 deg short of it as the theta maximum (EEPROM) |
+| `TMAX <deg>` / `TMAX` | set the theta maximum by hand (saved) / go back to `TEMP_THETA_MAX_DEG` |
 
 Single characters, handled at once (no newline needed): `?` status line, `!` stop now and empty the queue.
 
@@ -62,7 +65,9 @@ The host reads the `config` line, so limits and speeds are no longer copied by h
 
 ## Limit switches and homing
 
-Fitted 2026-10-28: one theta switch, `theta_min`, on the left end of the sweep, pin 8, normally closed. Positive theta moves the arm from the left side to the right side (seen from above, as the reader sees the book). The right switch (`theta_max`, pin 9) and r's switches are not installed yet (`-1`).
+Fitted 2026-10-28: both theta switches, normally closed: `theta_min` on the left end of the sweep (pin 8) and `theta_max` on the right end (pin 9), equidistant from the machine's center line. Positive theta moves the arm from the left side to the right side (seen from above, as the reader sees the book). r has no switch yet (`-1`).
+
+r is the distance from the center (the pivot axis): `HOME_R` is sent with the carriage at the center, and the furthest r is 144.59 mm (`TEMP_R_MAX_MM`, measured 2026-10-28). The page's R0 is 0 for the same reason.
 
 Homing (`j_mega`):
 - After power-up nothing is homed; the startup output says so and moves of an unhomed axis get `err theta not homed` / `err r not homed`.
@@ -73,13 +78,15 @@ Homing (`j_mega`):
 
 During every move each axis watches both of its switches: the one ahead gives `ALARM limit <switch>`, the one behind (or one it moves away from that doesn't open within 4 deg) gives `ALARM wrong_switch <switch>`, meaning swapped pins.
 
-When the second theta switch is installed: set `LIMIT_THETA_MAX_PIN` to 9 in `j_mega` (and in `step08_switches` / `step09_stop_on_switch` to check it). Nothing else changes. Until then it must stay `-1`: an unconnected normally closed input reads as pressed. When r gets switches, fill in `LIMIT_R_*_PIN` and `HOME_R` becomes a real seek toward `r_max` (`R_HOME_DIR`, `R_HOME_MM`).
+The theta maximum: after homing, press "Sweep max" on the page (or send `MEASURE_T`). The arm sweeps right until `theta_max` trips, and the Mega reports where it tripped, how far apart the switches are, the middle of the sweep, and the new theta maximum (2 deg short of the switch). That value is saved in the Mega's EEPROM, so it survives resets, and the page shows the `#define TEMP_THETA_MAX_DEG ...` line to put in the code if you want it as the default. The θ max box and "Set" change it by hand (`TMAX <deg>`, refused at or past the switch); "Code value" forgets the saved one (`TMAX`). Since the switches are equidistant from the center line, the middle of the sweep is the center line.
+
+An unfitted switch pin must stay `-1`: an unconnected normally closed input reads as pressed. When r gets switches, fill in `LIMIT_R_*_PIN` and `HOME_R` becomes a real seek toward `r_max` (`R_HOME_DIR`, `R_HOME_MM`).
 
 Before relying on it:
 1. `step08_switches`: press the switch by hand, check `theta_min` prints, wiggle the wire, run moves and check no blips.
 2. The first few `HOME`s: keep a hand near the power, and check the arm moves left toward the switch. If it moves right, flip `THETA_DIR_INVERT` (then positive theta must still go left to right).
 3. Leave at least 5 deg of free travel past each switch before anything hits a hard stop.
-4. After homing, jog to the right end of the sweep, read the angle, and set `TEMP_THETA_MAX_DEG` (now 120) a few degrees short of it.
+4. After homing, "Sweep max" once, and check the reported span against the arm.
 
 ## Order of work
 
@@ -105,3 +112,7 @@ Next, on the real arm: flash `j_mega`, copy `host/arm_host` to the Jetson, place
 - Corner jump per axis (`THETA_CORNER_JUMP_DEG_S` 10, `R_CORNER_JUMP_MM_S` 8): the largest sudden speed change allowed where two moves meet. It used to be the start speed (5 deg/s, 2 mm/s), which made the arm slow down at every point of a curve drawn with many short moves. In simulation an X/Y circle of 1 mm pieces went from 22 slowdowns below 60% speed (average 52%) to none (average 93%). If an axis loses steps at sharp corners, lower its corner jump.
 - Targets within 0.01 deg/mm of a soft limit are clamped instead of refused (homing leaves theta at 1.997 deg, a hair under the 2 deg minimum, because of whole steps).
 - Web page: "θ only (arc)", "r only (radial)" and "Axis snap" drawing tools make moves that turn one axis only; X/Y lines are split only as much as needed to stay within 0.2 mm of the line (a drawn circle is 73 points instead of 145), and freehand strokes are simplified to within 0.3 mm.
+
+## Theta range (2026-10-28)
+
+Sweep max on the real arm: `theta_max` trips at 153.880 deg, so the switches are 153.88 deg apart and the machine's center line is at 76.940 deg. The theta maximum is 151.88 deg (2 deg short of the switch), saved in the Mega's EEPROM and now also the code's default (`TEMP_THETA_MAX_DEG` in `j_mega`). r runs 0 to 144.59 mm from the center.

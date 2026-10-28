@@ -13,6 +13,10 @@ Drives the `j_mega` sketch (`Testing/jetson_track/j_mega`) over USB serial. Pyth
 
 Opening the serial port resets the Mega, which then knows no positions: every move is refused until its axis is homed. Place the carriage at r = 0 by hand (r has no switch yet), then press Home "Both" on the page (or send `HOME`). theta goes left to its switch, backs off, touches it again slowly and ends 2 deg off it; r takes its current position as 0. `HOME_T` / `HOME_R` (or the θ and r buttons) home one axis. STOP aborts homing.
 
+r is measured from the center: place the carriage at the center before homing r. Its maximum is 144.59 mm.
+
+Once after homing (and again whenever the switches move): press "Sweep max". The arm goes right until the θ_max switch trips; the page shows where it tripped, how far apart the switches are, the middle of the sweep and the new θ maximum (2° short of the switch), saved on the Mega. It also shows the `#define TEMP_THETA_MAX_DEG` line to copy into `j_mega` if you want that value as the code's default. The θ max box with "Set" changes it by hand; "Code value" goes back to the value in the code.
+
 ## Run it
 
 Web page (from the Mac, over the USB-C cable):
@@ -45,8 +49,8 @@ Toolpath files: one point per line, `theta,r` or `theta,r,feed` (degrees, mm, pe
 ## The web page
 
 - STOP (top right): stops the arm at once and empties the Mega's queue (sends `!`). Works during a path.
-- Drawing: click points or freehand, shapes, real-shape view (seen from above as the reader sees the book: theta 0 on the left) or joint view, "straight lines in X/Y" splits segments into 1 mm pieces (the Mega plans across them, so they no longer cause stop-and-go). R0 is the pivot-to-tool distance at r = 0, a placeholder until measured; it only affects drawing.
-- Move: Home (both, θ, r), feed slider (percent of top speed, used by Run and the jog buttons), jog theta and r, go to a point, "To start" (just off the theta switch, r 0), clear an alarm, send any command.
+- Drawing: click points or freehand, shapes, real-shape view (seen from above as the reader sees the book: theta 0 on the left) or joint view, "straight lines in X/Y" splits segments into 1 mm pieces (the Mega plans across them, so they no longer cause stop-and-go). R0 is the pivot-to-tool distance at r = 0: 0, since r is measured from the center; it only affects drawing.
+- Move: Home (both, θ, r), θ max (Sweep max, set by hand, back to the code's value), feed slider (percent of top speed, used by Run and the jog buttons), jog theta and r, go to a point, "To start" (just off the theta switch, r 0), clear an alarm, send any command.
 - Mega panel: which axes are homed, state (idle, run, homing, alarm, or "no status" if the Mega stops answering), live position (also the red ring on the drawing), queue fill, speed, alarm, switches, last event, limits and speeds read from the Mega, microstepping.
 - Jetson panel: temperature, CPU, memory, free disk, uptime, addresses.
 - Link panel: port, lines sent and received, ok and err counts, reply times (a long maximum is normal: when the queue is full the Mega holds its "ok" until there is room), status age, how many times the Mega restarted.

@@ -451,6 +451,7 @@ function render() {
   const micro = m ? m.firmware.find(l => l.startsWith("microstepping")) : null;
   $("mFw").textContent = !m ? "-" : micro ? micro.replace("microstepping: ", "") : m.config_from_mega ? "j_mega (config received)" : "unknown sketch";
   $("mWarn").textContent = !connected ? "" : !m.config_from_mega ? "This sketch sends no config line: flash j_mega for queued, smooth motion." :
+    cfg.theta_home === undefined ? "This j_mega build has no homing (its config has no theta_home): flash the latest j_mega." :
     (st.alarm && st.alarm !== "none") ? "Limit switch alarm: Clear alarm, then home that axis again." :
     st.state === "homing" ? "Homing… STOP aborts it." :
     (st.homed && st.homed !== "theta,r") ? "Not every axis is homed: moves of an unhomed axis are refused. Place r by hand, then Home." : "";

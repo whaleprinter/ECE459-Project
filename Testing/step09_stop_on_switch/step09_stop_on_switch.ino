@@ -104,7 +104,7 @@
 
 // Limit switches: pin numbers, -1 = not fitted
 #define LIMIT_THETA_MIN_PIN 8    // arm at its low-angle end (0 deg side)
-#define LIMIT_THETA_MAX_PIN 9    // arm at its high-angle end
+#define LIMIT_THETA_MAX_PIN -1   // right end: set to 9 once the second switch is installed
 #define LIMIT_R_MIN_PIN     -1   // carriage at the inner end (not fitted yet)
 #define LIMIT_R_MAX_PIN     -1   // carriage fully extended (not fitted yet)
 #define LIMIT_NC            1    // 1 = normally closed (C + NC terminals), 0 = normally open (C + NO)

@@ -3,10 +3,12 @@
 
 Talks to the Mega over USB serial (115200 baud) with the j_mega protocol:
   "T <deg> R <mm> F <pct>"  queue a move, answered "ok" as soon as it is queued
+  "HOME", "HOME_T", "HOME_R"  home both axes or one ("ok" when finished)
   "P", "I", "CLEAR"         position, config line, clear an alarm
   "?" and "!"               one character, no newline: status line, stop now
 The Mega also sends "done" (queue empty and stopped), "stopped" (after !),
-"ALARM limit <switch>", and "ready" / "microstepping" / "config" at startup.
+"ALARM limit|wrong_switch <switch>", "ready" / "microstepping" / "config" at
+startup, and information lines starting with "#" (homing, switch states).
 
 Ways to use it (Python 3.6, standard library only):
   python3 -u arm_host.py ui              web page with status, jog, paths
@@ -20,9 +22,9 @@ Toolpath files: one point per line, "theta,r" or "theta,r,feed" (degrees,
 mm, percent), or a command such as "T 30 R 5 F 50". Blank lines and lines
 starting with # are skipped.
 
-Positions are the Mega's frame: it counts from wherever the arm was when the
-Mega reset. Opening the port resets the Mega, so place the arm at the start
-pose (0 deg, 0 mm) before connecting.
+Opening the port resets the Mega, which then knows no positions: send HOME
+(or HOME_T / HOME_R) before moving. theta homes on its left switch; r has
+no switch yet, so place the carriage at r = 0 by hand before HOME_R.
 """
 
 import argparse
@@ -69,7 +71,7 @@ STATUS_PERIOD_S = 0.25       # how often to ask the Mega for its status ("?")
 
 BAUD_CONSTANTS = {9600: termios.B9600, 57600: termios.B57600, 115200: termios.B115200}
 POSITION_RE = re.compile(r"theta (-?[\d.]+) deg \((-?\d+) steps\), r (-?[\d.]+) mm \((-?\d+) steps\)")
-ASYNC_PREFIXES = ("S ", "done", "stopped", "ALARM", "ready", "microstepping", "config", "moving:")
+HOME_TIMEOUT_S = 120.0       # longest wait for HOME to finish
 
 
 class LinkError(Exception):
@@ -161,9 +163,13 @@ class FakeMega:
         self.held = None             # a move line waiting for room in the queue
         self.speed = 0.0
         self.moving = False
+        self.homed = [False, False]
+        self.homing = None           # time HOME finishes, while homing
         self.lock = threading.Lock()
         self.alive = True
-        for line in ["ready", "microstepping: theta 1/16 (65.10 steps/deg), r 1/8 (200.00 steps/mm)", self._config()]:
+        for line in ["ready", "microstepping: theta 1/16 (65.10 steps/deg), r 1/8 (200.00 steps/mm)", self._config(),
+                     "# switches: theta_min released, theta_max not fitted, r_min not fitted, r_max not fitted",
+                     "# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R"]:
             self.out.put(line)
         threading.Thread(target=self._motion, daemon=True).start()
 
@@ -171,7 +177,7 @@ class FakeMega:
         c = self.cfg
         keys = ["theta_min", "theta_max", "r_min", "r_max", "theta_speed", "r_speed", "theta_accel", "r_accel",
                 "theta_start", "r_start", "theta_steps_per_deg", "r_steps_per_mm"]
-        return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 switches=0"
+        return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 switches=1 theta_home=switch r_home=manual"
 
     def _position(self):
         t, r = self.pos
@@ -179,9 +185,10 @@ class FakeMega:
             t, round(t * self.cfg["theta_steps_per_deg"]), r, round(r * self.cfg["r_steps_per_mm"]))
 
     def _status(self):
-        state = "run" if (self.moving or self.moves) else "idle"
-        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=off" % (
-            state, self.pos[0], self.pos[1], len(self.moves), self.feed, self.speed * 100)
+        state = "homing" if self.homing else "run" if (self.moving or self.moves) else "idle"
+        homed = ",".join(n for n, h in zip(("theta", "r"), self.homed) if h) or "none"
+        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=none homed=%s" % (
+            state, self.pos[0], self.pos[1], len(self.moves), self.feed, self.speed * 100, homed)
 
     def write(self, data):
         with self.lock:
@@ -189,6 +196,9 @@ class FakeMega:
                 if ch == "?":
                     self.out.put(self._status())
                 elif ch == "!":
+                    if self.homing:
+                        self.homing = None
+                        self.out.put("err home stopped")
                     self.moves = []
                     self.moving = False
                     self.speed = 0.0
@@ -210,6 +220,18 @@ class FakeMega:
             self.out.put(self._config())
         elif line == "CLEAR":
             self.out.put("ok")
+        elif line in ("HOME", "HOME_T", "HOME_R"):
+            if self.moves or self.moving:
+                self.out.put("err busy, wait for done")
+                return
+            self.home_axes = [a for a, n in ((1, "R"), (0, "T")) if line == "HOME" or line.endswith(n)]
+            self.homing = time.time() + (2.0 if 0 in self.home_axes else 0.1)
+            if 1 in self.home_axes:
+                self.out.put("# r has no home switch: homed where it stands, now 0.000 mm")
+            if 0 in self.home_axes:
+                self.out.put("# homing theta toward theta_min")
+        elif self.homing:
+            self.out.put("err busy homing (! stops it)")
         elif re.match(r"^[TRF]", line):
             if len(self.moves) >= 31:
                 self.held = line
@@ -231,6 +253,8 @@ class FakeMega:
                 value = float(number)
             except ValueError:
                 return "err invalid number"
+            if letter in "TR" and not self.homed["TR".index(letter)]:
+                return "err %s not homed, send HOME or HOME_%s" % ("theta" if letter == "T" else "r", letter)
             if letter == "T":
                 target[0] = value
             elif letter == "R":
@@ -254,6 +278,14 @@ class FakeMega:
         while self.alive:
             time.sleep(dt)
             with self.lock:
+                if self.homing and time.time() >= self.homing:
+                    self.homing = None
+                    for a in self.home_axes:
+                        self.homed[a] = True
+                        self.pos[a] = 2.0 if a == 0 else 0.0
+                    if 0 in self.home_axes:
+                        self.out.put("# homed theta: theta_min trips at 0.000 deg, now at 2.000 deg")
+                    self.out.put("ok")
                 if not self.moves:
                     if self.moving:
                         self.moving = False
@@ -379,6 +411,11 @@ class MegaLink:
                 continue
             if line.startswith("moving:"):
                 continue
+            if line.startswith("#"):        # information from the Mega (homing, switch states)
+                self.log("< " + line)
+                if line.startswith("# homed") or line.startswith("# not homed"):
+                    self.last_event = line[2:]
+                continue
             self.replies.put(line)
 
     def _poll_loop(self):
@@ -444,7 +481,7 @@ class MegaLink:
                 if not self.alive:
                     raise LinkError("link lost while waiting for an answer to '%s'" % line)
                 fresh = self.status_time and time.time() - self.status_time < 2.0
-                if fresh and self.status.get("state") == "run":
+                if fresh and self.status.get("state") in ("run", "homing"):
                     deadline = time.time() + timeout
                 elif time.time() > deadline:
                     raise LinkError("no answer to '%s' after %.0f s" % (line, timeout))
@@ -477,6 +514,13 @@ class MegaLink:
 
     def stop(self):
         self.realtime("!")
+
+    def home(self, which="all"):
+        """Homes both axes ("all") or one ("T", "R"). Returns when it is finished."""
+        line = {"all": "HOME", "T": "HOME_T", "R": "HOME_R"}[which]
+        reply = self.send(line, timeout=HOME_TIMEOUT_S)
+        if reply != "ok":
+            raise LinkError(reply)
 
     def snapshot(self):
         age = time.time() - self.status_time if self.status_time else None
@@ -684,7 +728,7 @@ class PathRunner:
 # ---------- command line ----------
 
 def cmd_shell(link):
-    print("type commands (T 30 R 5 F 50, P, I, CLEAR); ? = status, ! = stop; empty line or Ctrl-D quits")
+    print("type commands (HOME, HOME_T, HOME_R, T 30 R 5 F 50, P, I, CLEAR); ? = status, ! = stop; empty line or Ctrl-D quits")
     while True:
         try:
             line = input("> ").strip()
@@ -701,8 +745,8 @@ def cmd_shell(link):
                 link.stop()
             else:
                 reply = link.send(line)
-                if reply == "ok":
-                    print("< ok")   # other answers are already printed by the link
+                if reply == "ok" and line.upper().startswith(("T", "R", "F")):
+                    print("< ok")   # the link logs every other answer itself
         except LinkError as e:
             print("error:", e)
 
@@ -834,6 +878,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             elif self.path == "/api/command":
                 self._send(200, {"reply": s.need_idle().send(str(body["line"]).strip())})
+            elif self.path == "/api/home":
+                s.need_idle().home(str(body.get("axes", "all")))
+                self._send(200, {"ok": True})
             elif self.path == "/api/goto":
                 link = s.need_idle()
                 cfg = link.config

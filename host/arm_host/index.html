@@ -49,7 +49,7 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; background: var(--muted); }
-.badge.idle { background: var(--done); } .badge.run { background: var(--accent); }
+.badge.idle { background: var(--done); } .badge.run { background: var(--accent); } .badge.homing { background: var(--warn); }
 .badge.alarm, .badge.off { background: var(--bad); } .badge.stale { background: var(--warn); }
 .bar { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
 .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
@@ -117,6 +117,7 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
     <section class="panel">
       <h2><span>Mega</span><span id="megaState" class="badge off">-</span></h2>
       <dl class="kv">
+        <dt>homed</dt><dd id="mHomed">-</dd>
         <dt>position</dt><dd id="mPos">-</dd>
         <dt>queue</dt><dd><div class="bar"><div id="mQueueBar"></div></div><span id="mQueue">-</span></dd>
         <dt>speed</dt><dd id="mSpeed">-</dd>
@@ -132,6 +133,12 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
     <section class="panel">
       <h2>Move</h2>
       <div class="row">
+        <span>Home</span>
+        <button id="homeAll" class="primary" title="HOME: r where it stands, then theta to its left switch">Both</button>
+        <button id="homeT" title="HOME_T: theta to its left switch">θ</button>
+        <button id="homeR" title="HOME_R: r has no switch yet, so its current position becomes r = 0">r</button>
+      </div>
+      <div class="row">
         <span>Feed</span><input type="range" id="feed" min="5" max="100" step="5" value="100"><b id="feedVal">100%</b>
       </div>
       <div class="jog">
@@ -142,7 +149,7 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
         <label>θ <input type="number" id="gT" step="1" value="0"></label>
         <label>r <input type="number" id="gR" step="1" value="0"></label>
         <button id="goto">Go</button>
-        <button id="home" title="Back to the start pose (0, 0)">To start</button>
+        <button id="home" title="Theta to just off its home switch, r to 0">To start</button>
         <button id="clearAlarm" title="Clears a limit switch alarm (CLEAR)">Clear alarm</button>
       </div>
       <div class="row">
@@ -212,8 +219,10 @@ function notice(text) { notices.push(new Date().toLocaleTimeString() + " ! " + t
 // ---------- geometry ----------
 const rad = d => d * Math.PI / 180, deg = r => r * 180 / Math.PI;
 const r0 = () => parseFloat($("r0").value) || 0;
-const toXY = ([t, r]) => [(r0() + r) * Math.cos(rad(t)), (r0() + r) * Math.sin(rad(t))];
-function toTR([x, y]) { let t = deg(Math.atan2(y, x)); if (t < -90) t += 360; return [t, Math.hypot(x, y) - r0()]; }
+// Seen from above as the reader sees the book: theta 0 (the left switch)
+// points left and positive theta sweeps over to the right.
+const toXY = ([t, r]) => [-(r0() + r) * Math.cos(rad(t)), (r0() + r) * Math.sin(rad(t))];
+function toTR([x, y]) { let t = deg(Math.atan2(y, -x)); if (t < -90) t += 360; return [t, Math.hypot(x, y) - r0()]; }
 const inside = ([t, r]) => t >= cfg.theta_min - 1e-9 && t <= cfg.theta_max + 1e-9 && r >= cfg.r_min - 1e-9 && r <= cfg.r_max + 1e-9;
 const round3 = v => Math.round(v * 1000) / 1000;
 const feed = () => parseFloat($("feed").value);
@@ -393,8 +402,12 @@ document.querySelectorAll("[data-jog]").forEach(b => b.onclick = () => {
   goTo(p[0] + (axis === "T" ? +d : 0), p[1] + (axis === "R" ? +d : 0));
 });
 $("goto").onclick = () => goTo(parseFloat($("gT").value) || 0, parseFloat($("gR").value) || 0);
-$("home").onclick = () => goTo(0, 0);
+$("home").onclick = () => goTo(cfg.theta_min, cfg.r_min);
 $("clearAlarm").onclick = () => act(() => api("/api/command", { line: "CLEAR" }));
+function home(axes) { notice(`homing ${axes === "all" ? "both axes" : axes === "T" ? "θ" : "r"}… (STOP aborts)`); return act(() => api("/api/home", { axes })); }
+$("homeAll").onclick = () => home("all");
+$("homeT").onclick = () => home("T");
+$("homeR").onclick = () => home("R");
 async function send(line) { act(() => api("/api/command", { line })); }
 $("send").onclick = () => { if ($("cmd").value.trim()) send($("cmd").value.trim()); };
 $("cmd").onkeydown = e => { if (e.key === "Enter") $("send").click(); };
@@ -424,6 +437,8 @@ function render() {
   const mstate = !connected ? "off" : stale ? "stale" : (st.state || "-");
   $("megaState").textContent = !connected ? "offline" : stale ? "no status" : (st.state || "-");
   $("megaState").className = "badge " + mstate;
+  const homedText = st.homed === "theta,r" ? "θ and r" : st.homed === "theta" ? "θ only" : st.homed === "r" ? "r only" : st.homed === "none" ? "not homed" : "-";
+  $("mHomed").textContent = connected ? homedText : "-";
   $("mPos").textContent = typeof st.theta === "number" ? `θ ${st.theta.toFixed(2)}°   r ${st.r.toFixed(2)} mm` : "-";
   const qmax = (cfg && cfg.queue) || 31, q = typeof st.queue === "number" ? st.queue : 0;
   $("mQueueBar").style.width = (100 * q / qmax) + "%";
@@ -436,7 +451,9 @@ function render() {
   const micro = m ? m.firmware.find(l => l.startsWith("microstepping")) : null;
   $("mFw").textContent = !m ? "-" : micro ? micro.replace("microstepping: ", "") : m.config_from_mega ? "j_mega (config received)" : "unknown sketch";
   $("mWarn").textContent = !connected ? "" : !m.config_from_mega ? "This sketch sends no config line: flash j_mega for queued, smooth motion." :
-    (st.alarm && st.alarm !== "none") ? "Limit switch alarm: move the arm clear, then Clear alarm." : "";
+    (st.alarm && st.alarm !== "none") ? "Limit switch alarm: Clear alarm, then home that axis again." :
+    st.state === "homing" ? "Homing… STOP aborts it." :
+    (st.homed && st.homed !== "theta,r") ? "Not every axis is homed: moves of an unhomed axis are refused. Place r by hand, then Home." : "";
 
   const r = s.runner;
   if (r && r.total) {
@@ -466,7 +483,8 @@ function render() {
   $("run").disabled = !connected || busy;
   $("stop").disabled = !connected;
   $("disconnect").disabled = !connected || busy;
-  for (const id of ["send", "goto", "home", "clearAlarm"]) $(id).disabled = !connected || busy;
+  const homing = st.state === "homing";
+  for (const id of ["send", "goto", "home", "clearAlarm", "homeAll", "homeT", "homeR"]) $(id).disabled = !connected || busy || homing;
   document.querySelectorAll("[data-jog]").forEach(b => b.disabled = !connected || busy);
   // the connected port is always listed, and selected
   const ports = s.ports.slice();

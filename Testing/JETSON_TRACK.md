@@ -60,17 +60,26 @@ The host reads the `config` line, so limits and speeds are no longer copied by h
 - Status of both devices: Mega (state, position, queue fill, speed, feed, alarm, switches, config, firmware line) and Jetson (CPU temperature, load, memory, disk, uptime, link traffic and reply times).
 - Jog buttons, feed slider, command line, path drawing and shapes, log.
 
-## Limit switches
+## Limit switches and homing
 
-Fitted 2026-10-28: theta only, normally closed, `theta_min` on pin 8 and `theta_max` on pin 9 (r has none yet). In `j_mega`, during every move each axis watches both of its switches:
-- the switch it is heading for pressed: `ALARM limit <switch>`
-- the switch behind it pressed, or a switch it is moving away from that doesn't open within 4 deg (`LIMIT_RELEASE_DEG`): `ALARM wrong_switch <switch>`, meaning pins 8 and 9 are the other way round (swap the two `LIMIT_THETA_*_PIN` numbers)
+Fitted 2026-10-28: one theta switch, `theta_min`, on the left end of the sweep, pin 8, normally closed. Positive theta moves the arm from the left side to the right side (seen from above, as the reader sees the book). The right switch (`theta_max`, pin 9) and r's switches are not installed yet (`-1`).
 
-Either stops everything and refuses moves until `CLEAR`. Before relying on it:
-1. `step08_switches` (set to pins 8 and 9): press each switch by hand, check the right name prints, wiggle the wires, run moves and check no blips.
-2. `step09_stop_on_switch`: press each switch during a slow move toward it; then `TOUCH T- 10` and `TOUCH T+ 10` for repeatability.
-3. Leave at least 5 deg of free travel past each switch before anything hits a hard stop (a wrong wiring can carry the arm up to 4 deg past a switch before it is caught).
-4. Homing (step 10) is next: a `HOME` command that finds `theta_min` and sets theta from it, so the hand placement before power-up goes away for theta.
+Homing (`j_mega`):
+- After power-up nothing is homed; the startup output says so and moves of an unhomed axis get `err theta not homed` / `err r not homed`.
+- `HOME` homes both (r first, then theta); `HOME_T` and `HOME_R` home one. The answer `ok` comes when homing is finished; progress lines start with `#`.
+- theta: fast toward the left switch (`HOME_SEEK_SPEED`, 15 deg/s), back off 3 deg, slowly touch it again (2 deg/s), call that point 0 deg (`THETA_HOME_DEG`), pull off 2 deg. The theta soft minimum is 2 deg, so normal moves never press the switch. If the arm starts on the switch it moves off it first.
+- r: no switch yet, so `HOME_R` makes the carriage's current position r = 0. Place it by hand first.
+- `!` during homing stops it (that axis stays unhomed). A limit switch alarm un-homes its axis: `CLEAR`, then home it again.
+
+During every move each axis watches both of its switches: the one ahead gives `ALARM limit <switch>`, the one behind (or one it moves away from that doesn't open within 4 deg) gives `ALARM wrong_switch <switch>`, meaning swapped pins.
+
+When the second theta switch is installed: set `LIMIT_THETA_MAX_PIN` to 9 in `j_mega` (and in `step08_switches` / `step09_stop_on_switch` to check it). Nothing else changes. Until then it must stay `-1`: an unconnected normally closed input reads as pressed. When r gets switches, fill in `LIMIT_R_*_PIN` and `HOME_R` becomes a real seek toward `r_max` (`R_HOME_DIR`, `R_HOME_MM`).
+
+Before relying on it:
+1. `step08_switches`: press the switch by hand, check `theta_min` prints, wiggle the wire, run moves and check no blips.
+2. The first few `HOME`s: keep a hand near the power, and check the arm moves left toward the switch. If it moves right, flip `THETA_DIR_INVERT` (then positive theta must still go left to right).
+3. Leave at least 5 deg of free travel past each switch before anything hits a hard stop.
+4. After homing, jog to the right end of the sweep, read the angle, and set `TEMP_THETA_MAX_DEG` (now 120) a few degrees short of it.
 
 ## Order of work
 

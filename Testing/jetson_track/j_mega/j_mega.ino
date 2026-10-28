@@ -1,38 +1,50 @@
 /* j_mega: the Mega side of the Jetson track. Flash this one.
    Everything from j1 to j4 (timer stepping, both axes together, a queue of
-   31 moves, planning over the whole queue) plus stop, config and limit
-   switches. The Jetson host (host/arm_host) speaks this protocol.
+   31 moves, planning over the whole queue) plus homing, limit switches,
+   stop and config. The Jetson host (host/arm_host) speaks this protocol.
 
    Host -> Mega, one line each (115200 baud), wait for "ok" or "err":
+     HOME                     home both axes (r first, then theta)
+     HOME_T, HOME_R           home one axis
      T <deg> R <mm> F <pct>   queue a move; any can be left out (a missing
                               axis stays, F stays until changed, default 100)
      P                        position: theta X deg (N steps), r Y mm (N steps)
      I                        config line (limits, speeds, steps per unit)
      CLEAR                    clear a limit switch alarm
    One character, handled at once, no Enter needed:
-     ?                        status: S state=idle|run|alarm theta= r= queue=
-                              feed= speed= alarm= limits=
-     !                        stop now and empty the queue
-   Mega -> host: "ready", "microstepping: ...", "config ..." at startup;
-   "ok" (queued, or done for P/I/CLEAR), "err <reason>", "done" (queue
-   empty and stopped), "stopped" (after !), "ALARM limit <switch>",
-   "ALARM wrong_switch <switch>".
+     ?                        status: S state=idle|run|homing|alarm theta= r=
+                              queue= feed= speed= alarm= limits= homed=
+     !                        stop now and empty the queue (also stops homing)
+   Mega -> host: "ready", "microstepping: ...", "config ...", "# ..." at
+   startup; "ok" (queued, or finished for HOME, P, I, CLEAR), "err <reason>",
+   "done" (queue empty and stopped), "stopped" (after !), "ALARM limit
+   <switch>", "ALARM wrong_switch <switch>". Lines starting with "#" are
+   information only (homing progress, switch states).
 
-   Limit switches: theta_min on pin 8 and theta_max on pin 9 (normally
-   closed, to GND); r has none yet (-1). During a move each axis watches both
-   of its switches:
+   Homing. Nothing moves after power-up until its axis is homed; a move of
+   an axis that isn't gets "err theta not homed". Positive theta moves the
+   arm from the left side to the right side (seen from above, as the reader
+   sees the book). theta homes to theta_min, the switch on the left (pin 8):
+   fast toward it at HOME_SEEK_SPEED, back off HOME_BACKOFF, touch it again
+   slowly at HOME_TOUCH_SPEED, call that point THETA_HOME_DEG (0), and pull
+   off HOME_PULLOFF (ending at 2 deg). r has no switch yet, so HOME_R makes
+   the carriage's current position r = 0: place it by hand first. HOME
+   answers "ok" when it is finished, or "err home ..." (switch not found,
+   stuck, !, an alarm). A limit switch alarm un-homes its axis.
+
+   Limit switches: normally closed, between the pin and GND. During a move
+   each axis watches both of its switches:
    - the switch it is heading for pressed: "ALARM limit <switch>"
    - the switch behind it pressed, or a switch it is moving away from that
      doesn't open within LIMIT_RELEASE_DEG: "ALARM wrong_switch <switch>",
-     which means pins 8 and 9 are the other way round (swap the two
-     LIMIT_THETA_*_PIN numbers)
-   Either stops everything at once and refuses moves until CLEAR. Check the
-   wiring first with step08_switches (press each switch, see its name) and
-   the stop direction with step09_stop_on_switch.
+     which means the pins are the other way round
+   Either stops everything at once and refuses moves until CLEAR (then HOME
+   again). When the second theta switch (right side) is installed, set
+   LIMIT_THETA_MAX_PIN to 9: nothing else changes. Until then pin 9 must
+   stay -1, an unconnected normally closed input reads as pressed.
 
-   Careful, there are no limit switches yet: place both axes by hand at the
-   START pose (0 deg, 0 mm by default) before powering up or connecting, and
-   keep a hand near the power. The TEMP limits count from that pose. */
+   Careful: keep a hand near the power the first few times HOME runs, and
+   leave at least 5 deg of free travel past each switch.  */
 
 #include <stdlib.h>
 #include <math.h>
@@ -106,20 +118,23 @@
 #define THETA_START_DEG_S  5.0f     // 326 steps/s
 #define R_START_MM_S       2.0f     // 400 steps/s at 1/8
 
-// Where the arm is when the Mega powers up (homing replaces this in step 10)
+// Step counts start at 0 here at power-up; nothing moves until the axis is
+// homed, which sets its real position.
 #define START_THETA_DEG    0.0f
 #define START_R_MM         0.0f
 
-// Temporary software limits, in the same frame (homing comes in step 10)
-#define TEMP_THETA_MIN_DEG 0.0f
-#define TEMP_THETA_MAX_DEG 120.0f   // the real sweep is under 180 deg
+// Soft limits for every move, in the homed frame: theta 0 is where the
+// theta_min switch trips (on the left; positive theta moves left to right),
+// r 0 is where the carriage was when HOME_R ran (r has no switch yet).
+#define TEMP_THETA_MIN_DEG 2.0f     // the pull-off point after homing, just off the switch
+#define TEMP_THETA_MAX_DEG 120.0f   // measure the real sweep after homing and set this
 #define TEMP_R_MIN_MM      0.0f
 #define TEMP_R_MAX_MM      190.0f   // the whole safe r travel, measured 2026-10-27
 
 // Limit switches (from step 8): pin numbers, -1 = not fitted. Wire each NC
 // switch between its pin and GND, the pins use the internal pull-ups.
-#define LIMIT_THETA_MIN_PIN 8    // arm at its low-angle end (the 0 deg side)
-#define LIMIT_THETA_MAX_PIN 9    // arm at its high-angle end
+#define LIMIT_THETA_MIN_PIN 8    // left end of the sweep (low angle), the theta home switch
+#define LIMIT_THETA_MAX_PIN -1   // right end: set to 9 once the second switch is installed
 #define LIMIT_R_MIN_PIN     -1   // carriage at the inner end, was 24
 #define LIMIT_R_MAX_PIN     -1   // carriage fully extended, was 25
 #define LIMIT_NC            1    // 1 = normally closed (C + NC terminals), 0 = normally open (C + NO)
@@ -127,6 +142,22 @@
 // if it doesn't, it isn't really behind the arm (pins swapped), so stop.
 #define LIMIT_RELEASE_DEG   4.0f
 #define LIMIT_RELEASE_MM    4.0f
+
+// Homing: each axis goes fast toward its home switch, backs off when it
+// hits it, touches it again slowly, takes its position from that touch and
+// pulls off. An axis whose home switch is not fitted (r for now) is homed
+// where it stands instead: place it by hand, then HOME_R.
+#define THETA_HOME_DIR     -1      // toward theta_min, the left switch
+#define R_HOME_DIR         1       // toward r_max (fully extended), once r has switches
+#define THETA_HOME_DEG     0.0f    // theta where the home switch trips
+#define R_HOME_MM          0.0f    // r where the home switch trips, or where HOME_R is sent without one
+//                                   theta (deg)  r (mm)
+const float HOME_SEEK_SPEED[2]  = {  15.0f,       5.0f };   // fast search, per second
+const float HOME_TOUCH_SPEED[2] = {   2.0f,       1.0f };   // slow second touch, per second
+const float HOME_BACKOFF[2]     = {   3.0f,       3.0f };   // back off after the fast hit
+const float HOME_PULLOFF[2]     = {   2.0f,       2.0f };   // final distance off the switch
+const float HOME_CLEAR[2]       = {   8.0f,       8.0f };   // already on the switch: move off it this far first
+const float HOME_SEARCH[2]      = { 200.0f,     220.0f };   // give up if no switch within this
 
 // ---- Step generator and queue ----
 #define STEP_TICK_HZ   25000UL      // Timer1 interrupt rate, max step rate per axis = half of this
@@ -187,6 +218,7 @@ struct Segment {
   float vExit2;       // (speed allowed at the end)^2, 0 = stop there
   float k;            // phase increment per unit of speed
   float c[2];         // deg or mm per full-speed second (signed), for corners
+  uint8_t stopOnHit;  // homing move: end quietly at the switch instead of an alarm
 };
 
 Segment moveQueue[QUEUE_SIZE];
@@ -224,6 +256,8 @@ const long releaseSteps[2] = { (long)(LIMIT_RELEASE_DEG * THETA_STEPS_PER_DEG), 
 uint8_t limitDiv = 0;
 volatile uint8_t alarmSwitch = 0;   // 0 = fine, else the switch that stopped a move, plus 1
 volatile bool alarmWrongSwitch = false;   // it was the switch behind the move: pins swapped?
+uint8_t curStopOnHit;          // the running move is a homing move
+volatile bool homeHit = false; // a homing move reached its switch
 
 // ---- loop() only ----
 long qPos[2] = { 0, 0 };       // where the last queued move ends, in steps
@@ -234,6 +268,14 @@ unsigned long lastQueueMs = 0;
 unsigned long lastBlinkMs = 0;
 bool moving = false;
 bool alarmOn = false;
+bool homed[2] = { false, false };   // nothing moves until its axis is homed
+enum { H_IDLE, H_START, H_CLEAR, H_SEEK, H_BACKOFF, H_TOUCH, H_PULLOFF };
+uint8_t homeState = H_IDLE;
+uint8_t homeAxes[2], homeAxisCount = 0, homeIdx = 0;   // the axes being homed, in order
+const char *const axisName[2] = { "theta", "r" };
+const char *const axisUnit[2] = { "deg", "mm" };
+const int8_t homeDir[2] = { THETA_HOME_DIR, R_HOME_DIR };
+const float homePos[2] = { THETA_HOME_DEG, R_HOME_MM };
 char line[LINE_LEN];
 int lineLen = 0;
 bool lineReady = false;
@@ -296,6 +338,9 @@ static inline bool limitPressed(int sw) {
   return high == (LIMIT_NC != 0);   // NC: pressing opens the contact and the pull-up wins
 }
 
+// The switch an axis homes to (fitted or not)
+uint8_t homeSwitch(int a) { return a * 2 + (homeDir[a] > 0); }
+
 // Takes the next move from the queue (called by the ISR). Kept out of line
 // so its float math doesn't slow down every tick.
 static void __attribute__((noinline)) loadSegment() {
@@ -317,6 +362,7 @@ static void __attribute__((noinline)) loadSegment() {
     limitCount[a] = 0;
     behindCount[a] = 0;
   }
+  curStopOnHit = sg.stopOnHit;
   leadDone = 0;
   phaseInc = incFromFloat(vPub * sg.k);
   segActive = true;
@@ -328,6 +374,10 @@ static void tripLimit(uint8_t sw, bool wrong) {
   runEnable = false;
   qHead = qTail;
   phaseInc = 0;
+  if (curStopOnHit && !wrong) {   // a homing move found its switch: that's the plan, no alarm
+    homeHit = true;
+    return;
+  }
   alarmSwitch = sw + 1;
   alarmWrongSwitch = wrong;
 }
@@ -407,11 +457,13 @@ ISR(TIMER1_COMPA_vect) {
   }
 }
 
-// Adds a move to (thetaDeg, rMm) to the queue, at feedPct percent of full
-// speed. Limits are checked by the caller. Returns false if there was
-// nothing to do (already there).
-bool queueMove(float thetaDeg, float rMm, float feedPct) {
-  long target[2] = { thetaToSteps(thetaDeg), rToSteps(rMm) };
+uint8_t queueStopOnHit = 0;    // set while homing queues its moves
+
+// Adds a move to the step counts (thetaTarget, rTarget) to the queue, at
+// feedPct percent of full speed. Limits are checked by the caller. Returns
+// false if there was nothing to do (already there).
+bool queueSteps(long thetaTarget, long rTarget, float feedPct) {
+  long target[2] = { thetaTarget, rTarget };
   long d[2] = { target[0] - qPos[0], target[1] - qPos[1] };
   if (d[0] == 0 && d[1] == 0) return false;
 
@@ -439,6 +491,7 @@ bool queueMove(float thetaDeg, float rMm, float feedPct) {
   for (int a = 0; a < 2; a++) if (d[a] == 0) sg.c[a] = 0;
   sg.vExit2 = 0;   // the last move so far, so it ends standing still
   sg.k = sg.steps[sg.lead] / len * TICK_TO_INC;
+  sg.stopOnHit = queueStopOnHit;
 
   // Where this move meets the one before it, how fast may the arm go through?
   // Each axis' speed jumps by v x (change in its direction) at the corner;
@@ -462,6 +515,11 @@ bool queueMove(float thetaDeg, float rMm, float feedPct) {
   lastQueueMs = millis();
   qTail = nextIdx(qTail);   // last, the ISR may take it from here
   return true;
+}
+
+// Adds a move to (thetaDeg, rMm), see queueSteps
+bool queueMove(float thetaDeg, float rMm, float feedPct) {
+  return queueSteps(thetaToSteps(thetaDeg), rToSteps(rMm), feedPct);
 }
 
 // Picks the speed of the running move (called from loop). Never faster than
@@ -540,7 +598,7 @@ void serviceMotion() {
     moving = false;
     vNow = 0;
     digitalWrite(LED_PIN, LOW);
-    Serial.println("done");
+    if (homeState == H_IDLE) Serial.println("done");   // homing answers with its own "ok"
   }
   if (moving && millis() - lastBlinkMs >= 100) {   // blink while moving: loop() is free
     lastBlinkMs = millis();
@@ -575,6 +633,7 @@ void printStatus() {
   readPosition(t, r);
   Serial.print("S state=");
   if (alarmOn) Serial.print("alarm");
+  else if (homeState != H_IDLE) Serial.print("homing");
   else Serial.print(moving || queueCount() > 0 ? "run" : "idle");
   Serial.print(" theta=");
   Serial.print(stepsToTheta(t), 3);
@@ -597,6 +656,11 @@ void printStatus() {
     any = true;
   }
   if (!any) Serial.print(limitMask[0] || limitMask[1] || limitMask[2] || limitMask[3] ? "none" : "off");
+  Serial.print(" homed=");
+  if (homed[AXIS_THETA] && homed[AXIS_R]) Serial.print("theta,r");
+  else if (homed[AXIS_THETA]) Serial.print("theta");
+  else if (homed[AXIS_R]) Serial.print("r");
+  else Serial.print("none");
   Serial.println();
 }
 
@@ -629,7 +693,22 @@ void printConfig() {
   Serial.print(" queue=");
   Serial.print(QUEUE_SIZE - 1);
   Serial.print(" switches=");
-  Serial.println((limitMask[0] != 0) + (limitMask[1] != 0) + (limitMask[2] != 0) + (limitMask[3] != 0));
+  Serial.print((limitMask[0] != 0) + (limitMask[1] != 0) + (limitMask[2] != 0) + (limitMask[3] != 0));
+  Serial.print(" theta_home=");
+  Serial.print(limitMask[homeSwitch(AXIS_THETA)] ? "switch" : "manual");
+  Serial.print(" r_home=");
+  Serial.println(limitMask[homeSwitch(AXIS_R)] ? "switch" : "manual");
+}
+
+// "# switches: theta_min released, theta_max not fitted, ..." (startup)
+void printSwitches() {
+  Serial.print("# switches:");
+  for (int sw = 0; sw < 4; sw++) {
+    Serial.print(sw ? ", " : " ");
+    Serial.print(limitName[sw]);
+    Serial.print(limitMask[sw] == 0 ? " not fitted" : limitPressed(sw) ? " PRESSED" : " released");
+  }
+  Serial.println();
 }
 
 // Stops the motors at once and forgets everything queued
@@ -665,6 +744,157 @@ void serviceAlarm() {
   // the switch name is always the last word, the host reads it from there
   Serial.print(alarmWrongSwitch ? "ALARM wrong_switch " : "ALARM limit ");
   Serial.println(limitName[sw - 1]);
+  homed[(sw - 1) / 2] = false;   // a switch hit means its axis lost track: home it again
+  if (homeState != H_IDLE) {
+    homeState = H_IDLE;
+    Serial.println("err home stopped by a limit switch alarm");
+  }
+}
+
+// ---- Homing ----
+
+long unitsToSteps(int a, float v) { return a == AXIS_THETA ? thetaToSteps(v) : rToSteps(v); }
+
+// Queues a homing move of 'units' (deg or mm, negative = toward lower values)
+// on one axis at 'speed' units per second, from where the axis really is
+void homeMove(int a, float units, float speed, bool stopOnHit) {
+  noInterrupts();
+  qPos[0] = axisPos[0];
+  qPos[1] = axisPos[1];
+  homeHit = false;
+  interrupts();
+  long target[2] = { qPos[0], qPos[1] };
+  target[a] += lround(units * stepsPerUnit[a]);
+  float pct = 100.0f * speed / speedUnits[a];
+  if (pct > 100.0f) pct = 100.0f;
+  if (pct < 1.0f) pct = 1.0f;
+  queueStopOnHit = stopOnHit;
+  queueSteps(target[0], target[1], pct);
+  queueStopOnHit = 0;
+}
+
+// Sets an axis' position to 'v' (deg or mm) where it is now
+void setAxisPosition(int a, float v) {
+  noInterrupts();
+  axisPos[a] = unitsToSteps(a, v);
+  qPos[a] = axisPos[a];
+  interrupts();
+}
+
+void startHoming(bool theta, bool r) {
+  homeAxisCount = 0;
+  if (r) homeAxes[homeAxisCount++] = AXIS_R;           // r first, so the carriage is set before theta sweeps
+  if (theta) homeAxes[homeAxisCount++] = AXIS_THETA;
+  for (int i = 0; i < homeAxisCount; i++) homed[homeAxes[i]] = false;
+  homeIdx = 0;
+  homeState = H_START;
+}
+
+void failHome(const char *why) {
+  int a = homeAxes[homeIdx];
+  haltMotion();
+  homeState = H_IDLE;
+  homed[a] = false;
+  Serial.print("err home ");
+  Serial.print(axisName[a]);
+  Serial.print(": ");
+  Serial.println(why);
+}
+
+void nextHomeAxis() {
+  if (++homeIdx < homeAxisCount) {
+    homeState = H_START;
+  } else {
+    homeState = H_IDLE;
+    Serial.println("ok");   // the answer to HOME / HOME_T / HOME_R
+  }
+}
+
+void printAxisAt(int a) {
+  long t, r;
+  readPosition(t, r);
+  Serial.print(a == AXIS_THETA ? stepsToTheta(t) : stepsToR(r), 3);
+  Serial.print(" ");
+  Serial.print(axisUnit[a]);
+}
+
+// Homing, one stage each time the motors are idle (called from loop):
+// fast to the switch, back off, slowly touch it again, set the position,
+// pull off. Every line printed on the way starts with "#".
+void serviceHoming() {
+  if (homeState == H_IDLE || !motionIdle()) return;
+  int a = homeAxes[homeIdx];
+  int8_t s = homeDir[a];
+  uint8_t sw = homeSwitch(a);
+  noInterrupts();
+  bool hit = homeHit;
+  homeHit = false;
+  interrupts();
+
+  switch (homeState) {
+    case H_START:
+      if (limitMask[sw] == 0) {
+        // no home switch on this axis: it is homed where it stands
+        setAxisPosition(a, homePos[a]);
+        homed[a] = true;
+        Serial.print("# ");
+        Serial.print(axisName[a]);
+        Serial.print(" has no home switch: homed where it stands, now ");
+        printAxisAt(a);
+        Serial.println();
+        nextHomeAxis();
+        return;
+      }
+      Serial.print("# homing ");
+      Serial.print(axisName[a]);
+      Serial.print(" toward ");
+      Serial.println(limitName[sw]);
+      if (limitPressed(sw)) {            // already on the switch: get off it first
+        homeMove(a, -s * HOME_CLEAR[a], HOME_SEEK_SPEED[a], false);
+        homeState = H_CLEAR;
+      } else {
+        homeMove(a, s * HOME_SEARCH[a], HOME_SEEK_SPEED[a], true);
+        homeState = H_SEEK;
+      }
+      break;
+    case H_CLEAR:
+      if (limitPressed(sw)) { failHome("switch still pressed after moving off it"); return; }
+      homeMove(a, s * HOME_SEARCH[a], HOME_SEEK_SPEED[a], true);
+      homeState = H_SEEK;
+      break;
+    case H_SEEK:                         // fast hit: back off
+      if (!hit) { failHome("switch not found within HOME_SEARCH"); return; }
+      homeMove(a, -s * HOME_BACKOFF[a], HOME_SEEK_SPEED[a], false);
+      homeState = H_BACKOFF;
+      break;
+    case H_BACKOFF:                      // then touch it again slowly
+      if (limitPressed(sw)) { failHome("switch still pressed after backing off, make HOME_BACKOFF bigger"); return; }
+      homeMove(a, s * HOME_BACKOFF[a] * 2, HOME_TOUCH_SPEED[a], true);
+      homeState = H_TOUCH;
+      break;
+    case H_TOUCH:                        // this touch is the reference
+      if (!hit) { failHome("switch not found on the slow touch"); return; }
+      setAxisPosition(a, homePos[a]);
+      homeMove(a, -s * HOME_PULLOFF[a], HOME_TOUCH_SPEED[a], false);
+      homeState = H_PULLOFF;
+      break;
+    case H_PULLOFF:
+      if (limitPressed(sw)) { failHome("switch still pressed after pulling off, make HOME_PULLOFF bigger"); return; }
+      homed[a] = true;
+      Serial.print("# homed ");
+      Serial.print(axisName[a]);
+      Serial.print(": ");
+      Serial.print(limitName[sw]);
+      Serial.print(" trips at ");
+      Serial.print(homePos[a], 3);
+      Serial.print(" ");
+      Serial.print(axisUnit[a]);
+      Serial.print(", now at ");
+      printAxisAt(a);
+      Serial.println();
+      nextHomeAxis();
+      break;
+  }
 }
 
 // Runs one command line. Every line gets exactly one answer.
@@ -677,6 +907,17 @@ void processCommand(char *command) {
   }
   if (command[0] == 'I' && command[1] == '\0') {
     printConfig();
+    return;
+  }
+  if (homeState != H_IDLE) {
+    Serial.println("err busy homing (! stops it)");
+    return;
+  }
+  bool homeT = strcmp(command, "HOME_T") == 0, homeR = strcmp(command, "HOME_R") == 0;
+  if (strcmp(command, "HOME") == 0 || homeT || homeR) {
+    if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    startHoming(!homeR, !homeT);   // "ok" when it is finished
     return;
   }
   if (strcmp(command, "CLEAR") == 0) {
@@ -724,6 +965,14 @@ void processCommand(char *command) {
     }
   }
 
+  if (hasTheta && !homed[AXIS_THETA]) {
+    Serial.println("err theta not homed, send HOME or HOME_T");
+    return;
+  }
+  if (hasR && !homed[AXIS_R]) {
+    Serial.println("err r not homed, send HOME or HOME_R");
+    return;
+  }
   if (hasTheta && (theta < TEMP_THETA_MIN_DEG || theta > TEMP_THETA_MAX_DEG)) {
     Serial.println("err theta out of range");
     return;
@@ -752,6 +1001,11 @@ void pollSerial() {
     if (c == '!') {
       Serial.read();
       haltMotion();
+      if (homeState != H_IDLE) {   // homing cut short: that axis is not homed
+        homed[homeAxes[homeIdx]] = false;
+        homeState = H_IDLE;
+        Serial.println("err home stopped");
+      }
       Serial.println("stopped");
       continue;
     }
@@ -811,10 +1065,13 @@ void setup() {
   Serial.print(R_STEPS_PER_MM, 2);
   Serial.println(" steps/mm)");
   printConfig();
+  printSwitches();
+  Serial.println("# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R");
 }
 
 void loop() {
   serviceAlarm();
   pollSerial();
   serviceMotion();
+  serviceHoming();
 }

@@ -284,11 +284,12 @@ ISR(TIMER1_COMPA_vect) {
   }
 }
 
-// Adds a move to (thetaDeg, rMm) to the queue, at feedPct percent of full
-// speed. Limits are checked by the caller. Returns false if there was
-// nothing to do (already there).
-bool queueMove(float thetaDeg, float rMm, float feedPct) {
-  long target[2] = { thetaToSteps(thetaDeg), rToSteps(rMm) };
+
+// Adds a move to the step counts (thetaTarget, rTarget) to the queue, at
+// feedPct percent of full speed. Limits are checked by the caller. Returns
+// false if there was nothing to do (already there).
+bool queueSteps(long thetaTarget, long rTarget, float feedPct) {
+  long target[2] = { thetaTarget, rTarget };
   long d[2] = { target[0] - qPos[0], target[1] - qPos[1] };
   if (d[0] == 0 && d[1] == 0) return false;
 
@@ -321,6 +322,11 @@ bool queueMove(float thetaDeg, float rMm, float feedPct) {
   lastQueueMs = millis();
   qTail = nextIdx(qTail);   // last, the ISR may take it from here
   return true;
+}
+
+// Adds a move to (thetaDeg, rMm), see queueSteps
+bool queueMove(float thetaDeg, float rMm, float feedPct) {
+  return queueSteps(thetaToSteps(thetaDeg), rToSteps(rMm), feedPct);
 }
 
 // Picks the speed of the running move (called from loop). Never faster than

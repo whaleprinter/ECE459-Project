@@ -9,9 +9,9 @@ Drives the `j_mega` sketch (`Testing/jetson_track/j_mega`) over USB serial. Pyth
 - Copy this folder to the Jetson from the Mac (repo root):
   `scp -r host/arm_host lalitha@192.168.55.1:~/arm/`
 
-## Before every connect
+## Before moving: home
 
-Opening the serial port resets the Mega, and the Mega counts positions from wherever the arm is at that moment. So place both axes by hand at the start pose (0 deg, 0 mm) before connecting, until the limit switches and homing exist.
+Opening the serial port resets the Mega, which then knows no positions: every move is refused until its axis is homed. Place the carriage at r = 0 by hand (r has no switch yet), then press Home "Both" on the page (or send `HOME`). theta goes left to its switch, backs off, touches it again slowly and ends 2 deg off it; r takes its current position as 0. `HOME_T` / `HOME_R` (or the θ and r buttons) home one axis. STOP aborts homing.
 
 ## Run it
 
@@ -45,9 +45,9 @@ Toolpath files: one point per line, `theta,r` or `theta,r,feed` (degrees, mm, pe
 ## The web page
 
 - STOP (top right): stops the arm at once and empties the Mega's queue (sends `!`). Works during a path.
-- Drawing: click points or freehand, shapes, real-shape or joint view, "straight lines in X/Y" splits segments into 1 mm pieces (the Mega plans across them, so they no longer cause stop-and-go). R0 is the pivot-to-tool distance at r = 0, a placeholder until measured; it only affects drawing.
-- Move: feed slider (percent of top speed, used by Run and the jog buttons), jog theta and r, go to a point, back to the start pose, clear an alarm, send any command.
-- Mega panel: state (idle, run, alarm, or "no status" if the Mega stops answering), live position (also the red ring on the drawing), queue fill, speed, alarm, switches, last event, limits and speeds read from the Mega, microstepping.
+- Drawing: click points or freehand, shapes, real-shape view (seen from above as the reader sees the book: theta 0 on the left) or joint view, "straight lines in X/Y" splits segments into 1 mm pieces (the Mega plans across them, so they no longer cause stop-and-go). R0 is the pivot-to-tool distance at r = 0, a placeholder until measured; it only affects drawing.
+- Move: Home (both, θ, r), feed slider (percent of top speed, used by Run and the jog buttons), jog theta and r, go to a point, "To start" (just off the theta switch, r 0), clear an alarm, send any command.
+- Mega panel: which axes are homed, state (idle, run, homing, alarm, or "no status" if the Mega stops answering), live position (also the red ring on the drawing), queue fill, speed, alarm, switches, last event, limits and speeds read from the Mega, microstepping.
 - Jetson panel: temperature, CPU, memory, free disk, uptime, addresses.
 - Link panel: port, lines sent and received, ok and err counts, reply times (a long maximum is normal: when the queue is full the Mega holds its "ok" until there is room), status age, how many times the Mega restarted.
 

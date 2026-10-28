@@ -60,12 +60,17 @@ The host reads the `config` line, so limits and speeds are no longer copied by h
 - Status of both devices: Mega (state, position, queue fill, speed, feed, alarm, switches, config, firmware line) and Jetson (CPU temperature, load, memory, disk, uptime, link traffic and reply times).
 - Jog buttons, feed slider, command line, path drawing and shapes, log.
 
-## When the limit switches arrive
+## Limit switches
 
-`j_mega` already has the four switches (`theta_min`, `theta_max`, `r_min`, `r_max`) with the step 8 wiring (NC to GND, internal pull-ups, 1 ms filter), set to `-1` (not fitted). To use them:
-1. Run `step08_switches` and `step09_stop_on_switch` to check wiring and repeatability (unchanged).
-2. Put the pin numbers into `j_mega`. A switch hit during a move then stops everything and raises `ALARM` until `CLEAR`.
-3. Homing (step 10) adds a `HOME` command to `j_mega` using step 9's touch logic. After that the hand placement before power-up goes away.
+Fitted 2026-10-28: theta only, normally closed, `theta_min` on pin 8 and `theta_max` on pin 9 (r has none yet). In `j_mega`, during every move each axis watches both of its switches:
+- the switch it is heading for pressed: `ALARM limit <switch>`
+- the switch behind it pressed, or a switch it is moving away from that doesn't open within 4 deg (`LIMIT_RELEASE_DEG`): `ALARM wrong_switch <switch>`, meaning pins 8 and 9 are the other way round (swap the two `LIMIT_THETA_*_PIN` numbers)
+
+Either stops everything and refuses moves until `CLEAR`. Before relying on it:
+1. `step08_switches` (set to pins 8 and 9): press each switch by hand, check the right name prints, wiggle the wires, run moves and check no blips.
+2. `step09_stop_on_switch`: press each switch during a slow move toward it; then `TOUCH T- 10` and `TOUCH T+ 10` for repeatability.
+3. Leave at least 5 deg of free travel past each switch before anything hits a hard stop (a wrong wiring can carry the arm up to 4 deg past a switch before it is caught).
+4. Homing (step 10) is next: a `HOME` command that finds `theta_min` and sets theta from it, so the hand placement before power-up goes away for theta.
 
 ## Order of work
 

@@ -15,11 +15,20 @@
      !                        stop now and empty the queue
    Mega -> host: "ready", "microstepping: ...", "config ..." at startup;
    "ok" (queued, or done for P/I/CLEAR), "err <reason>", "done" (queue
-   empty and stopped), "stopped" (after !), "ALARM limit <switch>".
+   empty and stopped), "stopped" (after !), "ALARM limit <switch>",
+   "ALARM wrong_switch <switch>".
 
-   Limit switches: fill in the LIMIT_*_PIN numbers (step 8 used 22 to 25)
-   once they are fitted. A switch hit during a move then stops everything
-   and refuses moves until CLEAR. With all four at -1 nothing changes.
+   Limit switches: theta_min on pin 8 and theta_max on pin 9 (normally
+   closed, to GND); r has none yet (-1). During a move each axis watches both
+   of its switches:
+   - the switch it is heading for pressed: "ALARM limit <switch>"
+   - the switch behind it pressed, or a switch it is moving away from that
+     doesn't open within LIMIT_RELEASE_DEG: "ALARM wrong_switch <switch>",
+     which means pins 8 and 9 are the other way round (swap the two
+     LIMIT_THETA_*_PIN numbers)
+   Either stops everything at once and refuses moves until CLEAR. Check the
+   wiring first with step08_switches (press each switch, see its name) and
+   the stop direction with step09_stop_on_switch.
 
    Careful, there are no limit switches yet: place both axes by hand at the
    START pose (0 deg, 0 mm by default) before powering up or connecting, and
@@ -109,11 +118,15 @@
 
 // Limit switches (from step 8): pin numbers, -1 = not fitted. Wire each NC
 // switch between its pin and GND, the pins use the internal pull-ups.
-#define LIMIT_THETA_MIN_PIN -1   // arm at its low-angle end (0 deg side), was 22 in step 8
-#define LIMIT_THETA_MAX_PIN -1   // arm at its high-angle end, was 23
+#define LIMIT_THETA_MIN_PIN 8    // arm at its low-angle end (the 0 deg side)
+#define LIMIT_THETA_MAX_PIN 9    // arm at its high-angle end
 #define LIMIT_R_MIN_PIN     -1   // carriage at the inner end, was 24
 #define LIMIT_R_MAX_PIN     -1   // carriage fully extended, was 25
 #define LIMIT_NC            1    // 1 = normally closed (C + NC terminals), 0 = normally open (C + NO)
+// A switch the arm is moving away from must open within this distance;
+// if it doesn't, it isn't really behind the arm (pins swapped), so stop.
+#define LIMIT_RELEASE_DEG   4.0f
+#define LIMIT_RELEASE_MM    4.0f
 
 // ---- Step generator and queue ----
 #define STEP_TICK_HZ   25000UL      // Timer1 interrupt rate, max step rate per axis = half of this
@@ -122,8 +135,8 @@
 #define START_FILL     4            // start moving when this many moves are queued...
 #define START_DELAY_MS 20           // ...or this long after the last one arrived
 #define LINE_LEN       48
-#define LIMIT_SAMPLE_DIV 8          // switches are read every 8th tick (3 kHz), power of 2
-#define LIMIT_FILTER     3          // this many readings in a row = hit (about 1 ms)
+#define LIMIT_SAMPLE_DIV 8          // one axis' switches are read every 8th tick, power of 2 (each axis 1.5 kHz)
+#define LIMIT_FILTER     3          // this many readings in a row = hit (about 2 ms)
 
 // ====================================================
 
@@ -202,10 +215,15 @@ const int limitPin[4] = { LIMIT_THETA_MIN_PIN, LIMIT_THETA_MAX_PIN, LIMIT_R_MIN_
 const char *const limitName[4] = { "theta_min", "theta_max", "r_min", "r_max" };
 volatile uint8_t *limitReg[4];
 uint8_t limitMask[4];          // 0 = not fitted
-uint8_t curSwitch[2];          // switch watched for each axis in the running move
-uint8_t limitCount[2];
+uint8_t curSwitch[2];          // switch ahead of each axis in the running move
+uint8_t curBehind[2];          // switch behind it (catches swapped pins)
+bool behindHeld[2];            // the switch behind was pressed when the move started
+long behindStart[2];           // where the axis was then, in steps
+uint8_t limitCount[2], behindCount[2];
+const long releaseSteps[2] = { (long)(LIMIT_RELEASE_DEG * THETA_STEPS_PER_DEG), (long)(LIMIT_RELEASE_MM * R_STEPS_PER_MM) };
 uint8_t limitDiv = 0;
 volatile uint8_t alarmSwitch = 0;   // 0 = fine, else the switch that stopped a move, plus 1
+volatile bool alarmWrongSwitch = false;   // it was the switch behind the move: pins swapped?
 
 // ---- loop() only ----
 long qPos[2] = { 0, 0 };       // where the last queued move ends, in steps
@@ -290,31 +308,59 @@ static void __attribute__((noinline)) loadSegment() {
     curSign[a] = sg.sign[a];
     if ((sg.sign[a] > 0) != dirInvert[a]) *dirPort[a] |= dirMask[a];
     else *dirPort[a] &= ~dirMask[a];
-    uint8_t sw = a * 2 + (sg.sign[a] > 0);   // watch the switch at the end we're heading for
-    curSwitch[a] = (sg.steps[a] > 0 && limitMask[sw]) ? sw : NO_SWITCH;
+    uint8_t ahead = a * 2 + (sg.sign[a] > 0);    // the switch at the end we're heading for
+    uint8_t behind = ahead ^ 1;                  // and the one at the other end
+    curSwitch[a] = (sg.steps[a] > 0 && limitMask[ahead]) ? ahead : NO_SWITCH;
+    curBehind[a] = (sg.steps[a] > 0 && limitMask[behind]) ? behind : NO_SWITCH;
+    behindHeld[a] = curBehind[a] != NO_SWITCH && limitPressed(behind);
+    behindStart[a] = axisPos[a];
     limitCount[a] = 0;
+    behindCount[a] = 0;
   }
   leadDone = 0;
   phaseInc = incFromFloat(vPub * sg.k);
   segActive = true;
 }
 
-// Checks the switch in the direction of travel of each moving axis (called by
-// the ISR every LIMIT_SAMPLE_DIV ticks). A hit stops everything at once.
-static bool __attribute__((noinline)) limitsTripped() {
-  for (uint8_t a = 0; a < 2; a++) {
-    uint8_t sw = curSwitch[a];
-    if (sw == NO_SWITCH) continue;
+// Stops everything at once (called by the ISR)
+static void tripLimit(uint8_t sw, bool wrong) {
+  segActive = false;
+  runEnable = false;
+  qHead = qTail;
+  phaseInc = 0;
+  alarmSwitch = sw + 1;
+  alarmWrongSwitch = wrong;
+}
+
+// Checks the switches of axis a if it is moving (called by the ISR every
+// LIMIT_SAMPLE_DIV ticks, taking the two axes in turns):
+// - the switch ahead pressed: the normal limit stop
+// - the switch behind pressed, or one the axis is moving away from that
+//   doesn't open within LIMIT_RELEASE_DEG / _MM: the pins are swapped
+static bool __attribute__((noinline)) limitsTripped(uint8_t a) {
+  uint8_t sw = curSwitch[a];
+  if (sw != NO_SWITCH) {
     if (!limitPressed(sw)) {
       limitCount[a] = 0;
     } else if (++limitCount[a] >= LIMIT_FILTER) {
-      segActive = false;
-      runEnable = false;
-      qHead = qTail;
-      phaseInc = 0;
-      alarmSwitch = sw + 1;
+      tripLimit(sw, false);
       return true;
     }
+  }
+  uint8_t b = curBehind[a];
+  if (b == NO_SWITCH) return false;
+  if (behindHeld[a]) {
+    if (!limitPressed(b)) {
+      behindHeld[a] = false;            // released: from now on a press means trouble
+    } else if (labs(axisPos[a] - behindStart[a]) > releaseSteps[a]) {
+      tripLimit(b, true);
+      return true;
+    }
+  } else if (!limitPressed(b)) {
+    behindCount[a] = 0;
+  } else if (++behindCount[a] >= LIMIT_FILTER) {
+    tripLimit(b, true);
+    return true;
   }
   return false;
 }
@@ -337,7 +383,7 @@ ISR(TIMER1_COMPA_vect) {
     return;
   }
 
-  if ((++limitDiv & (LIMIT_SAMPLE_DIV - 1)) == 0 && limitsTripped()) return;
+  if ((++limitDiv & (LIMIT_SAMPLE_DIV - 1)) == 0 && limitsTripped((limitDiv / LIMIT_SAMPLE_DIV) & 1)) return;
 
   uint32_t before = phaseAcc;
   phaseAcc += phaseInc;
@@ -616,7 +662,8 @@ void serviceAlarm() {
   if (sw == 0 || alarmOn) return;
   haltMotion();
   alarmOn = true;
-  Serial.print("ALARM limit ");
+  // the switch name is always the last word, the host reads it from there
+  Serial.print(alarmWrongSwitch ? "ALARM wrong_switch " : "ALARM limit ");
   Serial.println(limitName[sw - 1]);
 }
 

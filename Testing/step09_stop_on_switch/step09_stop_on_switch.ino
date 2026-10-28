@@ -103,10 +103,10 @@
 #define TEMP_R_MAX_MM      190.0f   // the whole safe r travel, measured 2026-10-27
 
 // Limit switches: pin numbers, -1 = not fitted
-#define LIMIT_THETA_MIN_PIN 22   // arm at its low-angle end (0 deg side)
-#define LIMIT_THETA_MAX_PIN 23   // arm at its high-angle end
-#define LIMIT_R_MIN_PIN     24   // carriage at the inner end
-#define LIMIT_R_MAX_PIN     25   // carriage fully extended
+#define LIMIT_THETA_MIN_PIN 8    // arm at its low-angle end (0 deg side)
+#define LIMIT_THETA_MAX_PIN 9    // arm at its high-angle end
+#define LIMIT_R_MIN_PIN     -1   // carriage at the inner end (not fitted yet)
+#define LIMIT_R_MAX_PIN     -1   // carriage fully extended (not fitted yet)
 #define LIMIT_NC            1    // 1 = normally closed (C + NC terminals), 0 = normally open (C + NO)
 #define LIMIT_FILTER_US     1000 // must read pressed this long, without a break, to count
 

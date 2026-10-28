@@ -80,15 +80,18 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
       <button data-view="joint">Joint (θ, r)</button>
       <span style="width:12px"></span>
       <span>Draw</span>
-      <button data-tool="click" class="on">Click points</button>
-      <button data-tool="free">Freehand</button>
+      <button data-tool="click" class="on" title="Each click adds a point; the arm goes there in a straight X/Y line">Click points</button>
+      <button data-tool="free" title="Drag to draw; the stroke is simplified to as few points as it needs">Freehand</button>
+      <button data-tool="theta" title="θ only: the next point keeps the last point's r, so the arm moves along an arc">θ only (arc)</button>
+      <button data-tool="r" title="r only: the next point keeps the last point's θ, so only the carriage moves">r only (radial)</button>
+      <button data-tool="axis" title="Snaps the next point to θ only or r only, whichever is nearer the pointer">Axis snap</button>
     </div>
     <canvas id="cv"></canvas>
     <div class="row" style="margin-top:8px">
       <span id="coords">move over the canvas</span>
     </div>
     <div class="row">
-      <label title="Splits each segment into short pieces so the tool follows a straight line in X/Y. Off: the arm moves linearly in (θ, r) between points, which curves around the pivot."><input type="checkbox" id="straight" checked> straight lines in X/Y</label>
+      <label title="Splits X/Y segments into as few pieces as needed to stay within 0.2 mm of the straight line. Off: the arm moves linearly in (θ, r) between points, which curves around the pivot. θ-only and r-only segments are never split."><input type="checkbox" id="straight" checked> straight lines in X/Y</label>
       <label>R0 <input type="number" id="r0" step="1"> mm</label>
       <span class="hint">R0 = pivot to tool at r = 0 (placeholder until measured)</span>
     </div>
@@ -183,7 +186,7 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
     </section>
 
     <section class="panel">
-      <h2>Points (θ deg, r mm)</h2>
+      <h2>Points (θ deg, r mm; "j" = θ or r only)</h2>
       <textarea id="pts" spellcheck="false"></textarea>
       <div class="row" style="margin-top:6px">
         <button id="apply">Apply text</button>
@@ -223,25 +226,59 @@ const r0 = () => parseFloat($("r0").value) || 0;
 // points left and positive theta sweeps over to the right.
 const toXY = ([t, r]) => [-(r0() + r) * Math.cos(rad(t)), (r0() + r) * Math.sin(rad(t))];
 function toTR([x, y]) { let t = deg(Math.atan2(y, -x)); if (t < -90) t += 360; return [t, Math.hypot(x, y) - r0()]; }
-const inside = ([t, r]) => t >= cfg.theta_min - 1e-9 && t <= cfg.theta_max + 1e-9 && r >= cfg.r_min - 1e-9 && r <= cfg.r_max + 1e-9;
+// 0.01 slack, as on the Mega: homing leaves theta a hair under its minimum (whole steps)
+const inside = ([t, r]) => t >= cfg.theta_min - 0.01 && t <= cfg.theta_max + 0.01 && r >= cfg.r_min - 0.01 && r <= cfg.r_max + 0.01;
 const round3 = v => Math.round(v * 1000) / 1000;
 const feed = () => parseFloat($("feed").value);
 
-// The points actually sent: with "straight lines" each segment is split into
-// pieces of at most 1 mm so the joint-space moves hug the X/Y line. The Mega
-// plans across them, so short pieces no longer mean stop-and-go.
+// A point is [theta, r] or [theta, r, "j"]. "j" marks a segment drawn with
+// the θ-only / r-only tools: the arm moves straight in (θ, r) to it, so only
+// one axis turns, and it is never split.
+const SPLIT_TOL_MM = 0.2;
+// Adds the points that take the arm from a to b along the straight X/Y line:
+// the arm moves linearly in (θ, r) between points, which bows away from the
+// X/Y line, so halve the segment until the bow is under SPLIT_TOL_MM. Few
+// points means few corners for the Mega to slow down for.
+function splitXY(a, b, out, depth) {
+  const A = toXY(a), B = toXY(b), MX = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
+  const MJ = toXY([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);   // where the arm would really be half way
+  if (depth < 12 && Math.hypot(MJ[0] - MX[0], MJ[1] - MX[1]) > SPLIT_TOL_MM) {
+    const m = toTR(MX);
+    splitXY(a, m, out, depth + 1);
+    splitXY(m, b, out, depth + 1);
+  } else {
+    out.push([round3(b[0]), round3(b[1])]);
+  }
+}
+// The points actually sent to the Mega
 function sentPath() {
-  if (!$("straight").checked || pts.length < 2) return pts.map(p => p.slice());
-  const out = [pts[0].slice()];
+  if (!pts.length) return [];
+  const out = [[round3(pts[0][0]), round3(pts[0][1])]];
   for (let i = 1; i < pts.length; i++) {
-    const a = toXY(pts[i - 1]), b = toXY(pts[i]);
-    const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.0));
-    for (let k = 1; k <= n; k++) {
-      const p = toTR([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n]);
-      out.push([round3(p[0]), round3(p[1])]);
-    }
+    if (pts[i][2] === "j" || !$("straight").checked) out.push([round3(pts[i][0]), round3(pts[i][1])]);
+    else splitXY(pts[i - 1], pts[i], out, 0);
   }
   return out;
+}
+
+// Keeps only the points needed to stay within tol mm of a freehand stroke
+// (Ramer-Douglas-Peucker in X/Y)
+function simplify(list, tol) {
+  if (list.length < 3) return list;
+  const xy = list.map(toXY), keep = new Array(list.length).fill(false);
+  keep[0] = keep[list.length - 1] = true;
+  const stack = [[0, list.length - 1]];
+  while (stack.length) {
+    const [i, j] = stack.pop(); const [ax, ay] = xy[i], [bx, by] = xy[j];
+    const len = Math.hypot(bx - ax, by - ay) || 1e-9;
+    let worst = -1, far = 0;
+    for (let k = i + 1; k < j; k++) {
+      const d = Math.abs((bx - ax) * (ay - xy[k][1]) - (ax - xy[k][0]) * (by - ay)) / len;
+      if (d > far) { far = d; worst = k; }
+    }
+    if (far > tol) { keep[worst] = true; stack.push([i, worst], [worst, j]); }
+  }
+  return list.filter((_, k) => keep[k]);
 }
 
 // ---------- canvas transform ----------
@@ -315,6 +352,15 @@ function draw() {
       ctx.strokeStyle = i < queued ? css("--done") : css("--accent"); ctx.lineWidth = 2; ctx.stroke();
     }
   }
+  // the θ-only / r-only tools: where the next click would go
+  if (hover && ["theta", "r", "axis"].includes(tool) && !running()) {
+    const ref = snapRef(), q = snapAxis(hover, ref);
+    if (ref && inside(q)) {
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = css("--accent"); ctx.lineWidth = 1.5;
+      ctx.beginPath(); traceMove(ref, q, true); ctx.stroke(); ctx.setLineDash([]);
+      const c = M.fwd(q); ctx.beginPath(); ctx.arc(c[0], c[1], 4, 0, 7); ctx.stroke();
+    }
+  }
   // vertices
   pts.forEach((p, i) => { const q = M.fwd(p); ctx.beginPath(); ctx.arc(q[0], q[1], i === 0 ? 4.5 : 3, 0, 7);
     ctx.fillStyle = i === 0 ? css("--done") : css("--accent"); ctx.fill(); });
@@ -332,23 +378,55 @@ function draw() {
 }
 
 // ---------- editing ----------
-function setPts(list) { pts = list; $("pts").value = pts.map(p => `${round3(p[0])},${round3(p[1])}`).join("\n"); draw(); }
+function setPts(list) {
+  pts = list;
+  $("pts").value = pts.map(p => `${round3(p[0])},${round3(p[1])}` + (p[2] === "j" ? " j" : "")).join("\n");
+  draw();
+}
 function eventTR(e) { const b = cv.getBoundingClientRect(); return M.inv([e.clientX - b.left, e.clientY - b.top]); }
-let drawing = false;
+
+// θ-only / r-only: the next point keeps one coordinate of the last point (or
+// of the arm, for the first point)
+let hover = null;
+function snapRef() { return pts.length ? pts[pts.length - 1] : armPos(); }
+function snapAxis(p, ref) {
+  if (!ref) return p;
+  const a = [p[0], ref[1]], b = [ref[0], p[1]];   // θ only (same r), r only (same θ)
+  if (tool === "theta") return a;
+  if (tool === "r") return b;
+  const q = M.fwd(p), qa = M.fwd(a), qb = M.fwd(b);
+  return Math.hypot(qa[0] - q[0], qa[1] - q[1]) <= Math.hypot(qb[0] - q[0], qb[1] - q[1]) ? a : b;
+}
+
+let drawing = false, strokeStart = 0;
 cv.addEventListener("pointerdown", e => {
   if (running()) return;
-  const p = eventTR(e); if (!inside(p)) return;
-  if (tool === "free") { drawing = true; cv.setPointerCapture(e.pointerId); }
+  let p = eventTR(e);
+  if (["theta", "r", "axis"].includes(tool)) {
+    p = snapAxis(p, snapRef());
+    if (!inside(p)) return;
+    setPts(pts.concat([[round3(p[0]), round3(p[1]), "j"]]));
+    return;
+  }
+  if (!inside(p)) return;
+  if (tool === "free") { drawing = true; strokeStart = pts.length; cv.setPointerCapture(e.pointerId); }
   setPts(pts.concat([p.map(round3)]));
 });
 cv.addEventListener("pointermove", e => {
   const p = eventTR(e);
-  $("coords").textContent = `θ ${p[0].toFixed(2)}°  r ${p[1].toFixed(2)} mm` + (inside(p) ? "" : "  (out of reach)");
-  if (!drawing || !inside(p)) return;
+  hover = p;
+  const shown = ["theta", "r", "axis"].includes(tool) ? snapAxis(p, snapRef()) : p;
+  $("coords").textContent = `θ ${shown[0].toFixed(2)}°  r ${shown[1].toFixed(2)} mm` + (inside(shown) ? "" : "  (out of reach)");
+  if (!drawing) { if (["theta", "r", "axis"].includes(tool)) draw(); return; }
+  if (!inside(p)) return;
   const last = toXY(pts[pts.length - 1]), now = toXY(p);
-  if (Math.hypot(now[0] - last[0], now[1] - last[1]) >= 1.5) setPts(pts.concat([p.map(round3)]));
+  if (Math.hypot(now[0] - last[0], now[1] - last[1]) >= 0.5) setPts(pts.concat([p.map(round3)]));
 });
-cv.addEventListener("pointerup", () => { drawing = false; });
+cv.addEventListener("pointerup", () => {
+  if (drawing) setPts(pts.slice(0, strokeStart).concat(simplify(pts.slice(strokeStart), 0.3)));   // fewer points, fewer corners
+  drawing = false;
+});
+cv.addEventListener("pointerleave", () => { hover = null; draw(); });
 
 function shape(kind) {
   const size = parseFloat($("size").value) || 10;
@@ -369,7 +447,7 @@ function shape(kind) {
 document.querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
   view = b.dataset.view; document.querySelectorAll("[data-view]").forEach(x => x.classList.toggle("on", x === b)); draw(); });
 document.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => {
-  tool = b.dataset.tool; document.querySelectorAll("[data-tool]").forEach(x => x.classList.toggle("on", x === b)); });
+  tool = b.dataset.tool; document.querySelectorAll("[data-tool]").forEach(x => x.classList.toggle("on", x === b)); draw(); });
 document.querySelectorAll("[data-shape]").forEach(b => b.onclick = () => shape(b.dataset.shape));
 $("undo").onclick = () => setPts(pts.slice(0, -1));
 $("clear").onclick = () => setPts([]);
@@ -379,11 +457,13 @@ $("feed").oninput = () => { $("feedVal").textContent = feed() + "%"; draw(); };
 $("apply").onclick = () => {
   const list = [];
   for (const [i, raw] of $("pts").value.split("\n").entries()) {
-    const line = raw.split("#")[0].trim(); if (!line) continue;
+    let line = raw.split("#")[0].trim(); if (!line) continue;
+    const joint = /\s+j$/i.test(line);   // "theta,r j": a θ-only / r-only segment, not split
+    if (joint) line = line.replace(/\s+j$/i, "");
     const nums = line.split(/[,\s]+/).map(Number);
-    if (nums.length !== 2 || nums.some(isNaN)) { notice(`line ${i + 1}: expected "theta,r"`); return; }
+    if (nums.length !== 2 || nums.some(isNaN)) { notice(`line ${i + 1}: expected "theta,r" or "theta,r j"`); return; }
     if (!inside(nums)) { notice(`line ${i + 1}: out of reach`); return; }
-    list.push(nums);
+    list.push(joint ? nums.concat(["j"]) : nums);
   }
   setPts(list);
 };

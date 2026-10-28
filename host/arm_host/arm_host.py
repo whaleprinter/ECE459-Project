@@ -53,7 +53,7 @@ except ImportError:   # pragma: no cover
 # startup and on "I"), and by the fake Mega.
 DEFAULT_CONFIG = {
     "theta_min": 0.0, "theta_max": 120.0, "r_min": 0.0, "r_max": 190.0,
-    "theta_speed": 40.0, "r_speed": 10.0, "theta_accel": 120.0, "r_accel": 50.0,
+    "theta_speed": 40.0, "r_speed": 40.0, "theta_accel": 120.0, "r_accel": 150.0,
     "theta_start": 5.0, "r_start": 2.0, "theta_steps_per_deg": 65.096, "r_steps_per_mm": 200.0,
     "queue": 31, "switches": 0,
 }
@@ -616,10 +616,13 @@ class JetsonStats:
 
 # ---------- toolpaths ----------
 
+LIMIT_TOL = 0.01   # same slack as the Mega: homing leaves theta a hair under its minimum (whole steps)
+
+
 def check_point(cfg, theta, r):
-    if not cfg["theta_min"] <= theta <= cfg["theta_max"]:
+    if not cfg["theta_min"] - LIMIT_TOL <= theta <= cfg["theta_max"] + LIMIT_TOL:
         return "theta %.3f outside %.0f..%.0f deg" % (theta, cfg["theta_min"], cfg["theta_max"])
-    if not cfg["r_min"] <= r <= cfg["r_max"]:
+    if not cfg["r_min"] - LIMIT_TOL <= r <= cfg["r_max"] + LIMIT_TOL:
         return "r %.3f outside %.0f..%.0f mm" % (r, cfg["r_min"], cfg["r_max"])
     return None
 

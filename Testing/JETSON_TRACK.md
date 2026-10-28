@@ -98,3 +98,10 @@ Built and tested in simulation, not yet on the arm:
 - The host, against the real firmware behind a pseudo-terminal: a 182-point circle from rest, STOP mid-path, jog, status, all from the web page. On the Jetson's Python 3.6.9: runs with `--fake`.
 
 Next, on the real arm: flash `j_mega`, copy `host/arm_host` to the Jetson, place the arm at the start pose, connect, and work through the "Test, done when" column above with the web page.
+
+## Tuning (2026-10-28)
+
+- r top speed 40 mm/s (8000 steps/s at 1/8), r acceleration 150 mm/s^2 (was 10 and 50).
+- Corner jump per axis (`THETA_CORNER_JUMP_DEG_S` 10, `R_CORNER_JUMP_MM_S` 8): the largest sudden speed change allowed where two moves meet. It used to be the start speed (5 deg/s, 2 mm/s), which made the arm slow down at every point of a curve drawn with many short moves. In simulation an X/Y circle of 1 mm pieces went from 22 slowdowns below 60% speed (average 52%) to none (average 93%). If an axis loses steps at sharp corners, lower its corner jump.
+- Targets within 0.01 deg/mm of a soft limit are clamped instead of refused (homing leaves theta at 1.997 deg, a hair under the 2 deg minimum, because of whole steps).
+- Web page: "θ only (arc)", "r only (radial)" and "Axis snap" drawing tools make moves that turn one axis only; X/Y lines are split only as much as needed to stay within 0.2 mm of the line (a drawn circle is 73 points instead of 145), and freehand strokes are simplified to within 0.3 mm.

@@ -3,7 +3,8 @@
    slows down where it must: where the direction changes sharply, before a
    slower move, and at the end of the queue. Gentle bends (a circle made of
    short segments) run through at speed. At each corner every axis' speed
-   may jump by at most its start speed (THETA_START_DEG_S, R_START_MM_S).
+   may jump by at most its corner jump (THETA_CORNER_JUMP_DEG_S,
+   R_CORNER_JUMP_MM_S).
    F sets the speed as a percent of the tuned maximum.
 
    Commands (Serial Monitor at 115200 baud, line ending "Newline"):
@@ -81,17 +82,23 @@
 
 // Top speeds (100% feed). A move goes as fast as the slower axis allows.
 #define THETA_SPEED_DEG_S 40.0f    // 2604 steps/s
-#define R_SPEED_MM_S      10.0f    // 2000 steps/s at 1/8, tune with step 4
+#define R_SPEED_MM_S      40.0f    // 8000 steps/s at 1/8 (2026-10-28)
 
 // Acceleration per axis
 #define THETA_ACCEL_DEG_S2 120.0f   // 7811 steps/s^2
-#define R_ACCEL_MM_S2      50.0f    // 10000 steps/s^2 at 1/8
+#define R_ACCEL_MM_S2      150.0f   // 30000 steps/s^2 at 1/8; lower it if r loses steps when speeding up
 
 // Start speed per axis: the speed an axis may jump to from standing still.
-// It is also the largest sudden speed change allowed where two moves meet,
-// which is what decides how much the planner slows down for a corner.
 #define THETA_START_DEG_S  5.0f     // 326 steps/s
 #define R_START_MM_S       2.0f     // 400 steps/s at 1/8
+
+// Corner jump per axis: the largest sudden speed change allowed where two
+// moves meet (the motor is already turning, so this can be bigger than the
+// start speed). It decides how much the planner slows down at each point:
+// bigger = smoother and faster through curves made of many short moves,
+// too big = lost steps at sharp corners.
+#define THETA_CORNER_JUMP_DEG_S 10.0f   // 651 steps/s
+#define R_CORNER_JUMP_MM_S      8.0f    // 1600 steps/s at 1/8
 
 // Where the arm is when the Mega powers up (homing replaces this in step 10)
 #define START_THETA_DEG    0.0f
@@ -102,6 +109,7 @@
 #define TEMP_THETA_MAX_DEG 120.0f   // the real sweep is under 180 deg
 #define TEMP_R_MIN_MM      0.0f
 #define TEMP_R_MAX_MM      190.0f   // the whole safe r travel, measured 2026-10-27
+#define LIMIT_TOL          0.01f    // deg or mm a target may be outside a limit (rounding), it is clamped
 
 // ---- Step generator and queue ----
 #define STEP_TICK_HZ   25000UL      // Timer1 interrupt rate, max step rate per axis = half of this
@@ -143,6 +151,7 @@ const float stepsPerUnit[2] = { THETA_STEPS_PER_DEG, R_STEPS_PER_MM };
 const float speedUnits[2] = { THETA_SPEED_DEG_S, R_SPEED_MM_S };
 const float accelUnits[2] = { THETA_ACCEL_DEG_S2, R_ACCEL_MM_S2 };
 const float startUnits[2] = { THETA_START_DEG_S, R_START_MM_S };
+const float cornerJumpUnits[2] = { THETA_CORNER_JUMP_DEG_S, R_CORNER_JUMP_MM_S };
 const int microsteps[2] = { THETA_MICROSTEPS, R_MICROSTEPS };
 const int msPin[2][3] = { { THETA_MS1_PIN, THETA_MS2_PIN, THETA_MS3_PIN },
                           { R_MS1_PIN, R_MS2_PIN, R_MS3_PIN } };
@@ -332,14 +341,14 @@ bool queueSteps(long thetaTarget, long rTarget, float feedPct) {
 
   // Where this move meets the one before it, how fast may the arm go through?
   // Each axis' speed jumps by v x (change in its direction) at the corner;
-  // keep every jump within that axis' start speed.
+  // keep every jump within that axis' corner jump.
   if (queueCount() > 0) {
     Segment &p = moveQueue[(qTail - 1) & (QUEUE_SIZE - 1)];
     float v2 = sg.vNom < p.vNom ? sg.vNom * sg.vNom : p.vNom * p.vNom;
     for (int a = 0; a < 2; a++) {
       float jump = fabs(sg.c[a] - p.c[a]);
       if (jump > 1e-6f) {
-        float v = startUnits[a] / jump;
+        float v = cornerJumpUnits[a] / jump;
         if (v * v < v2) v2 = v * v;
       }
     }
@@ -524,14 +533,17 @@ void processCommand(char *command) {
     }
   }
 
-  if (hasTheta && (theta < TEMP_THETA_MIN_DEG || theta > TEMP_THETA_MAX_DEG)) {
+  // a hair outside a limit (rounding to whole steps) is clamped, not refused
+  if (hasTheta && (theta < TEMP_THETA_MIN_DEG - LIMIT_TOL || theta > TEMP_THETA_MAX_DEG + LIMIT_TOL)) {
     Serial.println("err theta out of range");
     return;
   }
-  if (hasR && (r < TEMP_R_MIN_MM || r > TEMP_R_MAX_MM)) {
+  if (hasR && (r < TEMP_R_MIN_MM - LIMIT_TOL || r > TEMP_R_MAX_MM + LIMIT_TOL)) {
     Serial.println("err r out of range");
     return;
   }
+  theta = constrain(theta, TEMP_THETA_MIN_DEG, TEMP_THETA_MAX_DEG);
+  r = constrain(r, TEMP_R_MIN_MM, TEMP_R_MAX_MM);
   if (hasF && (f < 1.0f || f > 100.0f)) {
     Serial.println("err feed must be 1 to 100");
     return;

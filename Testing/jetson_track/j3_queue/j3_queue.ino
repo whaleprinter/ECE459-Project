@@ -81,11 +81,11 @@
 
 // Top speeds (100% feed). A move goes as fast as the slower axis allows.
 #define THETA_SPEED_DEG_S 40.0f    // 2604 steps/s
-#define R_SPEED_MM_S      10.0f    // 2000 steps/s at 1/8, tune with step 4
+#define R_SPEED_MM_S      40.0f    // 8000 steps/s at 1/8 (2026-10-28)
 
 // Acceleration per axis
 #define THETA_ACCEL_DEG_S2 120.0f   // 7811 steps/s^2
-#define R_ACCEL_MM_S2      50.0f    // 10000 steps/s^2 at 1/8
+#define R_ACCEL_MM_S2      150.0f   // 30000 steps/s^2 at 1/8; lower it if r loses steps when speeding up
 
 // Start speed per axis: the speed an axis may jump to from standing still.
 #define THETA_START_DEG_S  5.0f     // 326 steps/s
@@ -100,6 +100,7 @@
 #define TEMP_THETA_MAX_DEG 120.0f   // the real sweep is under 180 deg
 #define TEMP_R_MIN_MM      0.0f
 #define TEMP_R_MAX_MM      190.0f   // the whole safe r travel, measured 2026-10-27
+#define LIMIT_TOL          0.01f    // deg or mm a target may be outside a limit (rounding), it is clamped
 
 // ---- Step generator and queue ----
 #define STEP_TICK_HZ   25000UL      // Timer1 interrupt rate, max step rate per axis = half of this
@@ -497,14 +498,17 @@ void processCommand(char *command) {
     }
   }
 
-  if (hasTheta && (theta < TEMP_THETA_MIN_DEG || theta > TEMP_THETA_MAX_DEG)) {
+  // a hair outside a limit (rounding to whole steps) is clamped, not refused
+  if (hasTheta && (theta < TEMP_THETA_MIN_DEG - LIMIT_TOL || theta > TEMP_THETA_MAX_DEG + LIMIT_TOL)) {
     Serial.println("err theta out of range");
     return;
   }
-  if (hasR && (r < TEMP_R_MIN_MM || r > TEMP_R_MAX_MM)) {
+  if (hasR && (r < TEMP_R_MIN_MM - LIMIT_TOL || r > TEMP_R_MAX_MM + LIMIT_TOL)) {
     Serial.println("err r out of range");
     return;
   }
+  theta = constrain(theta, TEMP_THETA_MIN_DEG, TEMP_THETA_MAX_DEG);
+  r = constrain(r, TEMP_R_MIN_MM, TEMP_R_MAX_MM);
   queueMove(theta, r, 100.0f);
   Serial.println("ok");   // queued, not finished: "done" says when the arm stops
 }

@@ -146,7 +146,7 @@
 // r is the distance from the center (the pivot axis); HOME_R sets r = 0, so
 // place the carriage at the center first (r has no switch yet).
 #define TEMP_THETA_MIN_DEG 2.0f     // the pull-off point after homing, just off the switch
-#define TEMP_THETA_MAX_DEG 151.88f  // Sweep max 2026-10-28: theta_max trips at 153.880, middle 76.940; used until MEASURE_T or TMAX saves one (TMAX alone goes back to this)
+#define TEMP_THETA_MAX_DEG 140.0f   // past 140 the theta gears skip when lifting the arm (2026-10-28; the switch was at 153.880). Used until MEASURE_T or TMAX saves one (TMAX alone goes back to this)
 #define TEMP_R_MIN_MM      0.0f
 #define TEMP_R_MAX_MM      144.59f  // furthest r from the center, measured 2026-10-28
 #define LIMIT_TOL          0.01f    // deg or mm a target may be outside a limit (rounding), it is clamped

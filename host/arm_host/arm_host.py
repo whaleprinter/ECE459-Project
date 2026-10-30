@@ -1,0 +1,1037 @@
+#!/usr/bin/env python3
+"""Jetson host for the j_mega sketch (Jetson track): stream smooth toolpaths to the arm.
+
+Talks to the Mega over USB serial (115200 baud) with the j_mega protocol:
+  "T <deg> R <mm> F <pct>"  queue a move, answered "ok" as soon as it is queued
+  "HOME", "HOME_T", "HOME_R"  home both axes or one ("ok" when finished)
+  "MEASURE_T"               find the right theta switch, set the theta maximum
+  "TMAX <deg>", "TMAX"      set the theta maximum by hand / back to the code's value
+  "P", "I", "CLEAR"         position, config line, clear an alarm
+  "?" and "!"               one character, no newline: status line, stop now
+The Mega also sends "done" (queue empty and stopped), "stopped" (after !),
+"ALARM limit|wrong_switch <switch>", "ready" / "microstepping" / "config" at
+startup, and information lines starting with "#" (homing, switch states).
+
+Ways to use it (Python 3.6, standard library only):
+  python3 -u arm_host.py ui              web page with status, jog, paths
+                                         (open http://192.168.55.1:8000)
+  python3 -u arm_host.py shell           type commands by hand (? and ! work too)
+  python3 -u arm_host.py run path.csv    stream a toolpath file (Ctrl-C stops)
+  python3 -u arm_host.py status          print the state of the Mega and the Jetson
+Add --fake to use a simulated Mega (no hardware needed).
+
+Toolpath files: one point per line, "theta,r" or "theta,r,feed" (degrees,
+mm, percent), or a command such as "T 30 R 5 F 50". Blank lines and lines
+starting with # are skipped.
+
+Opening the port resets the Mega, which then knows no positions: send HOME
+(or HOME_T / HOME_R) before moving. theta homes on its left switch; r has
+no switch yet, so place the carriage at r = 0 by hand before HOME_R.
+"""
+
+import argparse
+import glob
+import json
+import os
+import platform
+import re
+import select
+import socket
+import socketserver
+import subprocess
+import sys
+import termios
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+try:
+    import queue
+except ImportError:   # pragma: no cover
+    import Queue as queue
+
+# ======================= TUNE =======================
+# Used only until the Mega's "config" line arrives (j_mega sends it at
+# startup and on "I"), and by the fake Mega.
+DEFAULT_CONFIG = {
+    "theta_min": 2.0, "theta_max": 140.0, "r_min": 0.0, "r_max": 144.59,
+    "theta_speed": 40.0, "r_speed": 40.0, "theta_accel": 120.0, "r_accel": 150.0,
+    "theta_start": 5.0, "r_start": 2.0, "theta_steps_per_deg": 65.096, "r_steps_per_mm": 200.0,
+    "queue": 31, "switches": 0,
+}
+
+# Distance from the pivot to the tool when the carriage is at r = 0. r is
+# measured from the center (HOME_R is sent with the carriage at the center),
+# so this is 0. Only used to draw the real shape and X/Y shapes.
+R0_MM = 0.0
+
+BAUD = 115200
+READY_TIMEOUT_S = 4.0        # the Mega resets when the port opens
+REPLY_TIMEOUT_S = 5.0        # longest wait for an answer while the Mega is not busy moving
+STATUS_PERIOD_S = 0.25       # how often to ask the Mega for its status ("?")
+# ====================================================
+
+BAUD_CONSTANTS = {9600: termios.B9600, 57600: termios.B57600, 115200: termios.B115200}
+POSITION_RE = re.compile(r"theta (-?[\d.]+) deg \((-?\d+) steps\), r (-?[\d.]+) mm \((-?\d+) steps\)")
+HOME_TIMEOUT_S = 120.0       # longest wait for HOME to finish
+
+
+class LinkError(Exception):
+    pass
+
+
+def find_ports():
+    """Serial ports that could be the Mega, most likely first."""
+    patterns = ["/dev/pagemcu", "/dev/ttyACM*", "/dev/ttyUSB*", "/dev/cu.usbmodem*", "/dev/cu.usbserial*"]
+    ports = []
+    for pattern in patterns:
+        for port in sorted(glob.glob(pattern)):
+            if port not in ports:
+                ports.append(port)
+    return ports
+
+
+def parse_keyvals(text):
+    """'a=1 b=x' -> {'a': 1.0, 'b': 'x'}"""
+    out = {}
+    for key, value in re.findall(r"(\w+)=(\S+)", text):
+        try:
+            out[key] = float(value)
+        except ValueError:
+            out[key] = value
+    return out
+
+
+# ---------- serial ports ----------
+
+class SerialPort:
+    """Raw serial port through termios, so pyserial is not needed."""
+
+    def __init__(self, path, baud=BAUD):
+        self.path = path
+        self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        attrs = termios.tcgetattr(self.fd)
+        attrs[0] = 0                                        # iflag: no translation
+        attrs[1] = 0                                        # oflag: raw output
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL | termios.HUPCL
+        attrs[3] = 0                                        # lflag: no echo, not canonical
+        attrs[4] = attrs[5] = BAUD_CONSTANTS[baud]
+        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        termios.tcflush(self.fd, termios.TCIOFLUSH)
+        self.buffer = b""
+
+    def write(self, data):
+        while data:
+            select.select([], [self.fd], [], 1.0)
+            try:
+                data = data[os.write(self.fd, data):]
+            except BlockingIOError:
+                pass
+
+    def read_line(self, timeout):
+        """Next line without its ending, or None after 'timeout' seconds."""
+        deadline = time.monotonic() + timeout
+        while b"\n" not in self.buffer:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            ready, _, _ = select.select([self.fd], [], [], left)
+            if ready:
+                try:
+                    chunk = os.read(self.fd, 256)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    raise LinkError("serial port closed (unplugged?)")
+                self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return line.decode("ascii", "replace").strip("\r ")
+
+    def close(self):
+        os.close(self.fd)
+
+
+class FakeMega:
+    """Answers like j_mega and moves a pretend arm, so the host can be tried without hardware."""
+
+    def __init__(self):
+        self.path = "fake"
+        self.cfg = dict(DEFAULT_CONFIG)
+        self.pos = [0.0, 0.0]
+        self.feed = 100.0
+        self.moves = []              # queued (theta, r, feed)
+        self.out = queue.Queue()
+        self.inbuf = ""
+        self.held = None             # a move line waiting for room in the queue
+        self.speed = 0.0
+        self.moving = False
+        self.homed = [False, False]
+        self.homing = None           # time HOME finishes, while homing
+        self.lock = threading.Lock()
+        self.alive = True
+        for line in ["ready", "microstepping: theta 1/16 (65.10 steps/deg), r 1/8 (200.00 steps/mm)", self._config(),
+                     "# switches: theta_min released, theta_max released, r_min not fitted, r_max not fitted",
+                     "# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R"]:
+            self.out.put(line)
+        threading.Thread(target=self._motion, daemon=True).start()
+
+    def _config(self):
+        c = self.cfg
+        keys = ["theta_min", "theta_max", "r_min", "r_max", "theta_speed", "r_speed", "theta_accel", "r_accel",
+                "theta_start", "r_start", "theta_steps_per_deg", "r_steps_per_mm"]
+        return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 switches=2 theta_home=switch r_home=manual"
+
+    def _position(self):
+        t, r = self.pos
+        return "theta %.3f deg (%d steps), r %.3f mm (%d steps)" % (
+            t, round(t * self.cfg["theta_steps_per_deg"]), r, round(r * self.cfg["r_steps_per_mm"]))
+
+    def _status(self):
+        state = "homing" if self.homing else "run" if (self.moving or self.moves) else "idle"
+        homed = ",".join(n for n, h in zip(("theta", "r"), self.homed) if h) or "none"
+        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=none homed=%s" % (
+            state, self.pos[0], self.pos[1], len(self.moves), self.feed, self.speed * 100, homed)
+
+    def write(self, data):
+        with self.lock:
+            for ch in data.decode("ascii", "replace"):
+                if ch == "?":
+                    self.out.put(self._status())
+                elif ch == "!":
+                    if self.homing:
+                        self.homing = None
+                        self.out.put("err home stopped")
+                    self.moves = []
+                    self.moving = False
+                    self.speed = 0.0
+                    if self.held is not None:
+                        self.held = None
+                        self.out.put("err stopped")
+                    self.out.put("stopped")
+                elif ch in "\r\n":
+                    if self.inbuf.strip():
+                        self._line(self.inbuf.strip().upper())
+                    self.inbuf = ""
+                else:
+                    self.inbuf += ch
+
+    def _line(self, line):
+        if line == "P":
+            self.out.put(self._position())
+        elif line == "I":
+            self.out.put(self._config())
+        elif line == "CLEAR":
+            self.out.put("ok")
+        elif line == "MEASURE_T":
+            if not self.homed[0]:
+                self.out.put("err theta not homed, send HOME or HOME_T")
+                return
+            self.out.put("# measuring theta toward theta_max")
+            self.out.put("# measured: theta_max trips at 130.000 deg, so the switches are 130.000 deg apart and the middle of the sweep is at 65.000 deg")
+            self.cfg["theta_max"] = 128.0
+            self.pos[0] = 128.0
+            self.out.put("# theta is now limited to 2.000 .. 128.000 deg (saved, kept after a reset; send I for the new config line)")
+            self.out.put("# to make it the default in the code: #define TEMP_THETA_MAX_DEG 128.000f")
+            self.out.put("ok")
+        elif line == "TMAX" or line.startswith("TMAX "):
+            arg = line[4:].strip()
+            try:
+                v = float(arg) if arg else 120.0
+            except ValueError:
+                self.out.put("err bad number")
+                return
+            if not 7.0 < v < 360.0:
+                self.out.put("err theta max out of range")
+                return
+            self.cfg["theta_max"] = v
+            self.out.put("# theta is now limited to 2.000 .. %.3f deg" % v)
+            self.out.put("ok")
+        elif line in ("HOME", "HOME_T", "HOME_R"):
+            if self.moves or self.moving:
+                self.out.put("err busy, wait for done")
+                return
+            self.home_axes = [a for a, n in ((1, "R"), (0, "T")) if line == "HOME" or line.endswith(n)]
+            self.homing = time.time() + (2.0 if 0 in self.home_axes else 0.1)
+            if 1 in self.home_axes:
+                self.out.put("# r has no home switch: homed where it stands, now 0.000 mm")
+            if 0 in self.home_axes:
+                self.out.put("# homing theta toward theta_min")
+        elif self.homing:
+            self.out.put("err busy homing (! stops it)")
+        elif re.match(r"^[TRF]", line):
+            if len(self.moves) >= 31:
+                self.held = line
+            else:
+                self.out.put(self._queue(line))
+        else:
+            self.out.put("err unknown command")
+
+    def _queue(self, line):
+        target = list(self.moves[-1][:2]) if self.moves else list(self.pos)
+        feed, seen = self.feed, set()
+        for letter, number in re.findall(r"([A-Z])\s*([^A-Z]*)", line):
+            if letter not in "TRF":
+                return "err unknown command"
+            if letter in seen:
+                return "err axis given twice"
+            seen.add(letter)
+            try:
+                value = float(number)
+            except ValueError:
+                return "err invalid number"
+            if letter in "TR" and not self.homed["TR".index(letter)]:
+                return "err %s not homed, send HOME or HOME_%s" % ("theta" if letter == "T" else "r", letter)
+            if letter == "T":
+                target[0] = value
+            elif letter == "R":
+                target[1] = value
+            else:
+                feed = value
+        c = self.cfg
+        if not c["theta_min"] <= target[0] <= c["theta_max"]:
+            return "err theta out of range"
+        if not c["r_min"] <= target[1] <= c["r_max"]:
+            return "err r out of range"
+        if not 1 <= feed <= 100:
+            return "err feed must be 1 to 100"
+        self.feed = feed
+        if "T" in seen or "R" in seen:
+            self.moves.append((target[0], target[1], feed))
+        return "ok"
+
+    def _motion(self):
+        dt = 0.01
+        while self.alive:
+            time.sleep(dt)
+            with self.lock:
+                if self.homing and time.time() >= self.homing:
+                    self.homing = None
+                    for a in self.home_axes:
+                        self.homed[a] = True
+                        self.pos[a] = 2.0 if a == 0 else 0.0
+                    if 0 in self.home_axes:
+                        self.out.put("# homed theta: theta_min trips at 0.000 deg, now at 2.000 deg")
+                    self.out.put("ok")
+                if not self.moves:
+                    if self.moving:
+                        self.moving = False
+                        self.speed = 0.0
+                        self.out.put("done")
+                    continue
+                self.moving = True
+                t, r, feed = self.moves[0]
+                dtheta, dr = t - self.pos[0], r - self.pos[1]
+                seconds = max(abs(dtheta) / self.cfg["theta_speed"], abs(dr) / self.cfg["r_speed"]) / (feed / 100.0)
+                self.speed = feed / 100.0
+                if seconds <= dt:
+                    self.pos = [t, r]
+                    self.moves.pop(0)
+                    if self.held is not None:
+                        line, self.held = self.held, None
+                        self.out.put(self._queue(line))
+                else:
+                    self.pos[0] += dtheta * dt / seconds
+                    self.pos[1] += dr * dt / seconds
+
+    def read_line(self, timeout):
+        try:
+            return self.out.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+    def close(self):
+        self.alive = False
+
+
+# ---------- the link to the Mega ----------
+
+class MegaLink:
+    """Owns the port. A reader thread sorts every line from the Mega:
+    replies (ok, err, the position or config line) go to whoever sent the
+    command, status lines and events update the shared state."""
+
+    def __init__(self, port=None, fake=False, log=print):
+        self.log = log
+        self.command_lock = threading.Lock()   # one command waiting for its reply at a time
+        self.write_lock = threading.Lock()     # so a '?' or '!' never lands inside a line
+        self.replies = queue.Queue()
+        self.alive = True
+        self.config = dict(DEFAULT_CONFIG)
+        self.config_from_mega = False
+        self.firmware = []                      # the startup lines
+        self.status = {}
+        self.status_time = 0.0
+        self.last_event = ""
+        self.measured = None                    # the last MEASURE_T result
+        self.done_count = 0
+        self.alarm = None
+        self.reboots = 0
+        self.stats = {"sent": 0, "received": 0, "ok": 0, "err": 0, "last_reply_ms": None,
+                      "max_reply_ms": None, "connected_at": time.time()}
+        if fake:
+            self.port = FakeMega()
+        else:
+            if port is None:
+                ports = find_ports()
+                if not ports:
+                    raise LinkError("no serial port found; is the Mega plugged into the Jetson?")
+                port = ports[0]
+            try:
+                self.port = SerialPort(port)
+            except OSError as e:
+                hint = " (add your user to the dialout group)" if e.errno == 13 else ""
+                raise LinkError("cannot open %s: %s%s" % (port, e.strerror, hint))
+        self.log("opened %s, waiting for the Mega" % self.port.path)
+        self.ready = threading.Event()
+        self.reader = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader.start()
+        self._wait_ready()
+        self.poller = threading.Thread(target=self._poll_loop, daemon=True)
+        self.poller.start()
+
+    # ----- background threads -----
+    def _read_loop(self):
+        while self.alive:
+            try:
+                line = self.port.read_line(0.5)
+            except (LinkError, OSError) as e:
+                if self.alive:
+                    self.log("link lost: %s" % e)
+                    self.last_event = "link lost: %s" % e
+                    self.alive = False
+                return
+            if line is None or line == "":
+                continue
+            self.stats["received"] += 1
+            if line.startswith("S "):
+                self.status = parse_keyvals(line[2:])
+                self.status_time = time.time()
+                continue
+            if line == "ready":
+                if self.ready.is_set():
+                    self.reboots += 1
+                    self.log("< ready (the Mega restarted: positions start again from the start pose)")
+                else:
+                    self.log("< ready")
+                self.firmware = ["ready"]
+                self.alarm = None
+                self.ready.set()
+                continue
+            if line.startswith("microstepping") or line.startswith("config"):
+                self.firmware.append(line)
+                if line.startswith("config"):
+                    self.config.update(parse_keyvals(line[7:]))
+                    self.config_from_mega = True
+                    self.replies.put(line)   # also the answer to "I"
+                self.log("< " + line)
+                continue
+            if line == "done":
+                self.done_count += 1
+                self.last_event = "done"
+                self.log("< done")
+                continue
+            if line == "stopped" or line.startswith("ALARM"):
+                self.last_event = line
+                if line.startswith("ALARM"):
+                    self.alarm = line.split()[-1]
+                self.log("< " + line)
+                continue
+            if line.startswith("moving:"):
+                continue
+            if line.startswith("#"):        # information from the Mega (homing, switch states)
+                self.log("< " + line)
+                if line.startswith("# homed") or line.startswith("# not homed"):
+                    self.last_event = line[2:]
+                m = re.match(r"# measured: theta_max trips at ([-\d.]+) deg, so the switches are ([-\d.]+) deg apart"
+                             r" and the middle of the sweep is at ([-\d.]+)", line)
+                if m:
+                    self.measured = {"trip": float(m.group(1)), "span": float(m.group(2)),
+                                     "middle": float(m.group(3)), "time": time.strftime("%H:%M:%S")}
+                    self.last_event = line[2:]
+                continue
+            self.replies.put(line)
+
+    def _poll_loop(self):
+        while self.alive:
+            time.sleep(STATUS_PERIOD_S)
+            try:
+                self.realtime("?")
+            except (LinkError, OSError):
+                return
+
+    def _wait_ready(self):
+        if self.ready.wait(READY_TIMEOUT_S):
+            # the microstepping and config lines follow "ready"; give them a moment
+            deadline = time.time() + 1.0
+            while time.time() < deadline and not self.config_from_mega:
+                time.sleep(0.05)
+        if not self.config_from_mega:
+            # no reset seen (older sketch, or the reset is disabled): ask for the config
+            try:
+                reply = self.send("I", timeout=2.0)
+            except LinkError:
+                reply = None
+            if reply is None and not self.ready.is_set():
+                self.close()
+                raise LinkError("no answer from the Mega; is j_mega uploaded?")
+            if not self.config_from_mega:
+                self.log("this sketch sends no config line (not j_mega?): using the defaults in arm_host.py, "
+                         "and 'ok' may mean finished rather than queued")
+
+    # ----- sending -----
+    def realtime(self, ch):
+        """Sends '?' or '!' right away, even while a command waits for its reply."""
+        if not self.alive:
+            raise LinkError("not connected")
+        with self.write_lock:
+            self.port.write(ch.encode("ascii"))
+
+    def send(self, line, timeout=REPLY_TIMEOUT_S, quiet=False):
+        """Sends one line and returns the Mega's answer ("ok", "err ...", the position or config line).
+        quiet=True leaves it out of the log (used for the points of a path)."""
+        if not self.alive:
+            raise LinkError("not connected")
+        with self.command_lock:
+            while not self.replies.empty():     # drop anything stale
+                self.replies.get_nowait()
+            if not quiet:
+                self.log("> " + line)
+            start = time.time()
+            with self.write_lock:
+                self.port.write((line + "\n").encode("ascii"))
+            self.stats["sent"] += 1
+            # A full queue holds the "ok" until the running move finishes, which
+            # can take as long as the slowest queued move. Keep waiting while
+            # the status line says the arm is moving; give up only if the
+            # Mega goes quiet or is idle.
+            deadline = time.time() + timeout
+            while True:
+                try:
+                    reply = self.replies.get(timeout=0.2)
+                    break
+                except queue.Empty:
+                    pass
+                if not self.alive:
+                    raise LinkError("link lost while waiting for an answer to '%s'" % line)
+                fresh = self.status_time and time.time() - self.status_time < 2.0
+                if fresh and self.status.get("state") in ("run", "homing"):
+                    deadline = time.time() + timeout
+                elif time.time() > deadline:
+                    raise LinkError("no answer to '%s' after %.0f s" % (line, timeout))
+            ms = (time.time() - start) * 1000
+            self.stats["last_reply_ms"] = round(ms, 1)
+            self.stats["max_reply_ms"] = round(max(ms, self.stats["max_reply_ms"] or 0), 1)
+            if reply == "ok":
+                self.stats["ok"] += 1
+            elif reply.startswith("err"):
+                self.stats["err"] += 1
+            is_move = line.startswith(("T", "R", "F")) and not line.startswith("TMAX")
+            if (not is_move or reply != "ok") and not reply.startswith("config"):
+                self.log("< " + reply)   # config lines are logged by the reader
+            return reply
+
+    def move(self, theta, r, feed=None, quiet=False):
+        line = "T %.3f R %.3f" % (theta, r)
+        if feed is not None:
+            line += " F %.0f" % feed
+        reply = self.send(line, quiet=quiet)
+        if reply != "ok":
+            raise LinkError("move to (%.3f, %.3f) refused: %s" % (theta, r, reply))
+
+    def position(self):
+        """(theta deg, r mm) as the Mega reports it."""
+        reply = self.send("P")
+        m = POSITION_RE.search(reply)
+        if not m:
+            raise LinkError("unexpected position reply: " + reply)
+        return float(m.group(1)), float(m.group(3))
+
+    def stop(self):
+        self.realtime("!")
+
+    def measure_theta(self):
+        """MEASURE_T: finds the right theta switch and sets the theta maximum,
+        then reads the new config line."""
+        self.measured = None
+        reply = self.send("MEASURE_T", timeout=HOME_TIMEOUT_S)
+        if reply != "ok":
+            raise LinkError(reply)
+        self.send("I")
+        if self.measured:
+            self.measured["theta_max"] = self.config["theta_max"]
+        return self.measured
+
+    def set_theta_max(self, value=None):
+        """TMAX: sets the theta maximum by hand (saved on the Mega), or with
+        None goes back to the value in the code. Then reads the config line."""
+        reply = self.send("TMAX" if value is None else "TMAX %.3f" % value)
+        if reply != "ok":
+            raise LinkError(reply)
+        self.send("I")
+        return self.config["theta_max"]
+
+    def home(self, which="all"):
+        """Homes both axes ("all") or one ("T", "R"). Returns when it is finished."""
+        line = {"all": "HOME", "T": "HOME_T", "R": "HOME_R"}[which]
+        reply = self.send(line, timeout=HOME_TIMEOUT_S)
+        if reply != "ok":
+            raise LinkError(reply)
+
+    def snapshot(self):
+        age = time.time() - self.status_time if self.status_time else None
+        return {
+            "port": self.port.path, "alive": self.alive, "config": self.config,
+            "config_from_mega": self.config_from_mega, "firmware": self.firmware,
+            "status": self.status, "status_age_s": round(age, 2) if age is not None else None,
+            "last_event": self.last_event, "alarm": self.alarm, "reboots": self.reboots,
+            "measured": self.measured,
+            "stats": dict(self.stats, uptime_s=round(time.time() - self.stats["connected_at"])),
+        }
+
+    def close(self):
+        self.alive = False
+        try:
+            self.port.close()
+        except OSError:
+            pass
+
+
+# ---------- the Jetson itself ----------
+
+class JetsonStats:
+    """Reads the Jetson's health from /proc and /sys (works on any Linux; fields are missing elsewhere)."""
+
+    def __init__(self):
+        self.last_cpu = None
+
+    @staticmethod
+    def _read(path):
+        try:
+            with open(path) as f:
+                return f.read()
+        except (IOError, OSError):
+            return None
+
+    def _cpu_percent(self):
+        text = self._read("/proc/stat")
+        if not text:
+            return None
+        fields = [int(x) for x in text.split("\n", 1)[0].split()[1:]]
+        idle, total = fields[3] + (fields[4] if len(fields) > 4 else 0), sum(fields)
+        result = None
+        if self.last_cpu:
+            d_total, d_idle = total - self.last_cpu[0], idle - self.last_cpu[1]
+            if d_total > 0:
+                result = round(100.0 * (1 - d_idle / d_total), 1)
+        self.last_cpu = (total, idle)
+        return result
+
+    def _temperatures(self):
+        temps = {}
+        for zone in sorted(glob.glob("/sys/class/thermal/thermal_zone*")):
+            kind = (self._read(zone + "/type") or "").strip()
+            value = self._read(zone + "/temp")
+            if kind and value and value.strip().lstrip("-").isdigit():
+                temps[kind] = round(int(value) / 1000.0, 1)
+        return temps
+
+    def _memory(self):
+        text = self._read("/proc/meminfo")
+        if not text:
+            return None
+        info = dict((k, int(v.split()[0])) for k, v in re.findall(r"(\w+):\s+(.+)", text))
+        total, avail = info.get("MemTotal"), info.get("MemAvailable", info.get("MemFree"))
+        if not total:
+            return None
+        return {"used_mb": round((total - avail) / 1024), "total_mb": round(total / 1024)}
+
+    @staticmethod
+    def _addresses():
+        try:
+            out = subprocess.check_output(["ip", "-4", "-o", "addr"], stderr=subprocess.DEVNULL, timeout=1).decode()
+            return [m for m in re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", out) if not m.startswith("127.")]
+        except (OSError, subprocess.SubprocessError):
+            return []
+
+    def snapshot(self):
+        load = self._read("/proc/loadavg")
+        uptime = self._read("/proc/uptime")
+        disk = os.statvfs("/")
+        model = (self._read("/proc/device-tree/model") or "").strip("\x00\n ")
+        temps = self._temperatures()
+        return {
+            "host": socket.gethostname(), "model": model or platform.machine(),
+            "python": platform.python_version(), "addresses": self._addresses(),
+            "cpu_percent": self._cpu_percent(), "load": load.split()[:3] if load else None,
+            "temps_c": temps, "hottest_c": max(temps.values()) if temps else None,
+            "memory": self._memory(),
+            "disk_free_gb": round(disk.f_bavail * disk.f_frsize / 1e9, 1),
+            "uptime_s": round(float(uptime.split()[0])) if uptime else None,
+        }
+
+
+# ---------- toolpaths ----------
+
+LIMIT_TOL = 0.01   # same slack as the Mega: homing leaves theta a hair under its minimum (whole steps)
+
+
+def check_point(cfg, theta, r):
+    if not cfg["theta_min"] - LIMIT_TOL <= theta <= cfg["theta_max"] + LIMIT_TOL:
+        return "theta %.3f outside %.0f..%.0f deg" % (theta, cfg["theta_min"], cfg["theta_max"])
+    if not cfg["r_min"] - LIMIT_TOL <= r <= cfg["r_max"] + LIMIT_TOL:
+        return "r %.3f outside %.0f..%.0f mm" % (r, cfg["r_min"], cfg["r_max"])
+    return None
+
+
+def read_path_file(path, cfg):
+    """Points as (theta, r, feed or None)."""
+    points = []
+    with open(path) as f:
+        for number, raw in enumerate(f, 1):
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            upper = line.upper()
+            if re.match(r"^[TRF]", upper):
+                prev = points[-1] if points else (0.0, 0.0, None)
+                t = re.search(r"T\s*(-?[\d.]+)", upper)
+                r = re.search(r"R\s*(-?[\d.]+)", upper)
+                fd = re.search(r"F\s*(-?[\d.]+)", upper)
+                point = (float(t.group(1)) if t else prev[0], float(r.group(1)) if r else prev[1],
+                         float(fd.group(1)) if fd else None)
+            else:
+                parts = [p for p in re.split(r"[,\s]+", line) if p]
+                if len(parts) not in (2, 3):
+                    raise ValueError("line %d: expected 'theta,r' or 'theta,r,feed', got %r" % (number, raw.strip()))
+                point = (float(parts[0]), float(parts[1]), float(parts[2]) if len(parts) == 3 else None)
+            problem = check_point(cfg, point[0], point[1])
+            if problem:
+                raise ValueError("line %d: %s" % (number, problem))
+            if point[2] is not None and not 1 <= point[2] <= 100:
+                raise ValueError("line %d: feed must be 1 to 100" % number)
+            points.append(point)
+    return points
+
+
+class PathRunner:
+    """Streams a toolpath in a background thread. Each point is sent as soon
+    as the previous one is queued, so the Mega always has the next moves and
+    never stops between them."""
+
+    def __init__(self, link):
+        self.link = link
+        self.thread = None
+        self.stop_requested = False
+        self.sent = 0
+        self.total = 0
+        self.error = None
+        self.finished = False
+        self.started_at = None
+        self.ended_at = None
+
+    @property
+    def running(self):
+        return self.thread is not None and self.thread.is_alive()
+
+    def start(self, points, feed=None):
+        if self.running:
+            raise LinkError("a path is already running")
+        for i, p in enumerate(points):
+            problem = check_point(self.link.config, p[0], p[1])
+            if problem:
+                raise LinkError("point %d: %s" % (i + 1, problem))
+        self.stop_requested = False
+        self.sent, self.total, self.error, self.finished = 0, len(points), None, False
+        self.started_at, self.ended_at = time.time(), None
+        self.thread = threading.Thread(target=self._run, args=(points, feed), daemon=True)
+        self.thread.start()
+
+    def _run(self, points, feed):
+        link = self.link
+        try:
+            done_before = link.done_count
+            link.log("streaming %d points%s" % (len(points), " at %.0f%%" % feed if feed is not None else ""))
+            if feed is not None:
+                link.send("F %.0f" % feed)
+            for theta, r, point_feed in points:
+                if self.stop_requested:
+                    return
+                link.move(theta, r, point_feed, quiet=True)
+                self.sent += 1
+            link.log("all %d points queued, waiting for the arm to finish" % len(points))
+            while not self.stop_requested and link.alive and link.done_count == done_before:
+                time.sleep(0.05)
+            if not self.stop_requested and link.alive:
+                self.finished = True
+                link.log("path done: %d points in %.1f s" % (len(points), time.time() - self.started_at))
+        except LinkError as e:
+            if self.stop_requested:
+                link.log("path stopped after %d of %d points" % (self.sent, len(points)))
+            else:
+                self.error = str(e)
+                link.log("path failed: %s" % e)
+        finally:
+            self.ended_at = time.time()
+
+    def stop(self):
+        """Stops at once: the Mega empties its queue and the arm stops where it is."""
+        self.stop_requested = True
+        self.link.stop()
+
+    def snapshot(self):
+        end = self.ended_at or time.time()
+        return {"running": self.running, "sent": self.sent, "total": self.total, "error": self.error,
+                "finished": self.finished, "seconds": round(end - self.started_at, 1) if self.started_at else None}
+
+
+# ---------- command line ----------
+
+def cmd_shell(link):
+    print("type commands (HOME, HOME_T, HOME_R, MEASURE_T, T 30 R 5 F 50, P, I, CLEAR); ? = status, ! = stop; empty line or Ctrl-D quits")
+    while True:
+        try:
+            line = input("> ").strip()
+        except EOFError:
+            break
+        if not line:
+            break
+        try:
+            if line == "?":
+                link.realtime("?")
+                time.sleep(STATUS_PERIOD_S + 0.1)
+                print("  " + " ".join("%s=%s" % kv for kv in sorted(link.snapshot()["status"].items())))
+            elif line == "!":
+                link.stop()
+            else:
+                reply = link.send(line)
+                if reply == "ok" and line.upper().startswith(("T", "R", "F")):
+                    print("< ok")   # the link logs every other answer itself
+        except LinkError as e:
+            print("error:", e)
+
+
+def cmd_run(link, points):
+    print("%d points" % len(points))
+    runner = PathRunner(link)
+    runner.start(points)
+    try:
+        while runner.running:
+            runner.thread.join(0.5)
+            st = link.snapshot()["status"]
+            if st:
+                print("\r  sent %d/%d  Mega queue %s  speed %s%%  theta %s r %s   " % (
+                    runner.sent, runner.total, st.get("queue"), st.get("speed"), st.get("theta"), st.get("r")), end="")
+                sys.stdout.flush()
+        print()
+    except KeyboardInterrupt:
+        print("\nstopping")
+        runner.stop()
+        runner.thread.join()
+    if runner.error:
+        sys.exit(1)
+
+
+def cmd_status(link):
+    time.sleep(STATUS_PERIOD_S * 2 + 0.2)
+    print(json.dumps({"mega": link.snapshot(), "jetson": JetsonStats().snapshot()}, indent=2))
+
+
+# ---------- web UI ----------
+
+class UIState:
+    def __init__(self, port, fake):
+        self.port_arg = port
+        self.fake = fake
+        self.link = None
+        self.runner = None
+        self.jetson = JetsonStats()
+        self.log_lines = []
+        self.log_lock = threading.Lock()
+
+    def log(self, text):
+        print(text)
+        with self.log_lock:
+            self.log_lines.append(time.strftime("%H:%M:%S ") + text)
+            del self.log_lines[:-400]
+
+    def connect(self, port=None):
+        if self.runner and self.runner.running:
+            raise LinkError("stop the path first")
+        self.disconnect()
+        self.link = MegaLink(port or self.port_arg, self.fake, self.log)
+        self.runner = PathRunner(self.link)
+
+    def disconnect(self):
+        if self.link:
+            self.link.close()
+            self.link = None
+            self.log("disconnected")
+
+    def need_link(self):
+        if not self.link or not self.link.alive:
+            raise LinkError("not connected")
+        return self.link
+
+    def need_idle(self):
+        link = self.need_link()
+        if self.runner and self.runner.running:
+            raise LinkError("a path is running")
+        return link
+
+
+class Handler(BaseHTTPRequestHandler):
+    state = None   # set in cmd_ui
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, body, content_type="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        s = self.state
+        if self.path in ("/", "/index.html"):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), "rb") as f:
+                self._send(200, f.read(), "text/html; charset=utf-8")
+        elif self.path == "/api/state":
+            with s.log_lock:
+                log = list(s.log_lines)
+            link = s.link
+            self._send(200, {
+                "connected": bool(link and link.alive),
+                "mega": link.snapshot() if link else None,
+                "config": link.config if link else DEFAULT_CONFIG,
+                "runner": s.runner.snapshot() if s.runner else None,
+                "jetson": s.jetson.snapshot(),
+                "ports": ["fake"] if s.fake else find_ports(),
+                "r0": R0_MM, "log": log,
+            })
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        s = self.state
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads((self.rfile.read(length) or b"{}").decode())
+            if self.path == "/api/connect":
+                s.connect(body.get("port"))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/disconnect":
+                if s.runner and s.runner.running:
+                    raise LinkError("stop the path first")
+                s.disconnect()
+                self._send(200, {"ok": True})
+            elif self.path == "/api/stop":
+                link = s.need_link()
+                if s.runner and s.runner.running:
+                    s.runner.stop()
+                else:
+                    link.stop()
+                self._send(200, {"ok": True})
+            elif self.path == "/api/command":
+                self._send(200, {"reply": s.need_idle().send(str(body["line"]).strip())})
+            elif self.path == "/api/measure":
+                self._send(200, {"ok": True, "measured": s.need_idle().measure_theta()})
+            elif self.path == "/api/theta_max":
+                v = body.get("theta_max")
+                self._send(200, {"ok": True, "theta_max": s.need_idle().set_theta_max(None if v is None else float(v))})
+            elif self.path == "/api/home":
+                s.need_idle().home(str(body.get("axes", "all")))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/goto":
+                link = s.need_idle()
+                cfg = link.config
+                theta = min(max(float(body["theta"]), cfg["theta_min"]), cfg["theta_max"])
+                r = min(max(float(body["r"]), cfg["r_min"]), cfg["r_max"])
+                feed = body.get("feed")
+                link.move(theta, r, float(feed) if feed else None)
+                self._send(200, {"ok": True, "theta": theta, "r": r})
+            elif self.path == "/api/run":
+                s.need_idle()
+                points = [(float(p[0]), float(p[1]), float(p[2]) if len(p) > 2 and p[2] is not None else None)
+                          for p in body["points"]]
+                if not points:
+                    raise LinkError("the path is empty")
+                feed = body.get("feed")
+                s.runner.start(points, float(feed) if feed else None)
+                self._send(200, {"ok": True})
+            else:
+                self._send(404, {"error": "not found"})
+        except (LinkError, ValueError, KeyError, TypeError) as e:
+            self._send(400, {"error": str(e)})
+
+
+class ThreadingServer(socketserver.ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def cmd_ui(port, fake, host, http_port):
+    state = UIState(port, fake)
+    Handler.state = state
+    try:
+        state.connect()
+    except LinkError as e:
+        state.log("not connected yet: %s" % e)
+    server = ThreadingServer((host, http_port), Handler)
+    print("open http://%s:%d in a browser (Ctrl-C to quit)" % (host, http_port))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if state.runner and state.runner.running:
+            state.runner.stop()
+        state.disconnect()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--port", help="serial port (default: the first of /dev/ttyACM*, /dev/cu.usbmodem*, ...)")
+    parser.add_argument("--fake", action="store_true", help="simulated Mega, no hardware")
+    sub = parser.add_subparsers(dest="mode")
+    sub.add_parser("shell", help="type commands by hand")
+    run = sub.add_parser("run", help="stream a toolpath file")
+    run.add_argument("file")
+    sub.add_parser("status", help="print the state of the Mega and the Jetson")
+    ui = sub.add_parser("ui", help="web page with status, jog and paths")
+    # 192.168.55.1 is the Jetson's address on the USB cable to the laptop, so
+    # the page is not open to the rest of the network unless you ask for it
+    ui.add_argument("--host", default="192.168.55.1", help="address to serve on (0.0.0.0 = every network)")
+    ui.add_argument("--http-port", type=int, default=8000)
+    args = parser.parse_args()
+
+    if args.mode == "ui":
+        cmd_ui(args.port, args.fake, args.host, args.http_port)
+        return
+    if args.mode not in ("shell", "run", "status"):
+        parser.print_help()
+        return
+    try:
+        # check the whole file before opening the port (opening resets the Mega)
+        points = read_path_file(args.file, DEFAULT_CONFIG) if args.mode == "run" else None
+        link = MegaLink(args.port, args.fake)
+        if args.mode == "shell":
+            cmd_shell(link)
+        elif args.mode == "run":
+            bad = [i for i, p in enumerate(points) if check_point(link.config, p[0], p[1])]
+            if bad:
+                raise ValueError("point %d is outside the Mega's limits" % (bad[0] + 1))
+            cmd_run(link, points)
+        else:
+            cmd_status(link)
+        link.close()
+    except (LinkError, ValueError, OSError) as e:
+        print("error:", e)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

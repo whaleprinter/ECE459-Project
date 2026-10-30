@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Overhead book camera: book edges, page numbers, session PDF.
+
+  python3 bookcam.py snap [-o f.jpg]            one frame (+ overlay) to out/
+  python3 bookcam.py calibrate background       empty cradle, no book
+  python3 bookcam.py calibrate book [--width-mm W] [--single]
+                                                book open in the cradle
+  python3 bookcam.py detect [--image f.jpg]     book corners, gutter (JSON) + out/detect.jpg
+  python3 bookcam.py read [--image f.jpg]       page numbers of the spread (JSON)
+  python3 bookcam.py session start [NAME] [--first N --last N]
+  python3 bookcam.py session turn [--sheets 1] [--image f.jpg]
+  python3 bookcam.py session status | finish [--ocr]
+  python3 bookcam.py serve [--host 192.168.55.1 --port 8001]
+                                                live view + buttons in a browser
+  python3 bookcam.py selftest [--out DIR]       synthetic books through everything
+
+Only one program can hold the camera: stop `serve` before using the
+camera from the command line (or use the page's buttons).
+"""
+import argparse
+import json
+import os
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import book  # noqa: E402
+import pagenum  # noqa: E402
+from camera import Camera  # noqa: E402
+from session import Session  # noqa: E402
+
+CALIB_PATH = os.path.join(HERE, "calib", "calib.json")
+SESSIONS = os.path.join(HERE, "sessions")
+OUT = os.path.join(HERE, "out")
+
+
+def _print(obj):
+    print(json.dumps(obj, indent=1, default=str))
+
+
+def _calib():
+    os.makedirs(os.path.dirname(CALIB_PATH), exist_ok=True)
+    return book.load_calib(CALIB_PATH)
+
+
+def _frame(args, cam=None):
+    if getattr(args, "image", None):
+        img = cv2.imread(args.image)
+        if img is None:
+            raise SystemExit("cannot read " + args.image)
+        return img
+    if cam is not None:
+        return cam.still()
+    c = Camera(args.cam)
+    try:
+        return c.still()
+    finally:
+        c.close()
+
+
+def _current_session(create_args=None):
+    ptr = os.path.join(SESSIONS, "current.txt")
+    if create_args is not None:
+        os.makedirs(SESSIONS, exist_ok=True)
+        s = Session(SESSIONS, _calib(), create_args.name, create_args.first, create_args.last)
+        with open(ptr, "w") as f:
+            f.write(s.name)
+        return s
+    if not os.path.exists(ptr):
+        raise SystemExit("no session: run `session start` first")
+    with open(ptr) as f:
+        return Session(SESSIONS, _calib(), f.read().strip())
+
+
+# ---------------------------------------------------------------- calibration
+
+def calibrate_background(frames, calib):
+    book.calibrate_background(frames, calib)
+    book.save_calib(calib, CALIB_PATH)
+    return {"saved": os.path.join(calib["_dir"], "background.png")}
+
+
+def calibrate_book(img, calib, width_mm=None, single=False):
+    layout = "single" if single else "spread"
+    calib.pop("flip", None)
+    det = book.calibrate_book(img, calib, layout)
+    _, pages = book.crop_pages(img, det)
+    flip, up, down = pagenum.choose_flip(*pages)
+    if flip:
+        calib["flip"] = True
+        det = book.calibrate_book(img, calib, layout)
+    if width_mm:
+        calib["px_per_mm"] = round(det["size_px"][0] / float(width_mm), 4)
+    book.save_calib(calib, CALIB_PATH)
+    cv2.imwrite(os.path.join(calib["_dir"], "book_calibration.jpg"), book.draw(img, det))
+    spread, _ = book.crop_pages(img, det)
+    cv2.imwrite(os.path.join(calib["_dir"], "book_spread.jpg"), spread)
+    return {"detection": det, "flip": bool(flip), "text_score_upright": up, "text_score_flipped": down,
+            "calib": {k: v for k, v in calib.items() if not k.startswith("_")}}
+
+
+def read_now(img, calib):
+    det = book.detect(img, calib)
+    if not det["ok"]:
+        return {"book": det}
+    _, pages = book.crop_pages(img, det)
+    sides = ("left", "right") if len(pages) == 2 else ("single",)
+    t = time.time()
+    import digits
+    r = pagenum.read_spread(pages, sides, knn=digits.DigitKNN(calib.get("_dir", ".")))
+    r.pop("_glyphs", None)
+    r["seconds"] = round(time.time() - t, 2)
+    return {"book": det, "reading": r}
+
+
+# ---------------------------------------------------------------- web page
+
+PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Book camera</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font:14px system-ui,sans-serif;margin:12px;background:#f4f4f2;color:#222}
+#wrap{display:flex;gap:14px;flex-wrap:wrap}img{max-width:100%%;width:760px;border:1px solid #999;background:#000}
+.panel{background:#fff;border:1px solid #ccc;border-radius:6px;padding:10px;min-width:280px;max-width:420px}
+button{margin:3px 2px;padding:6px 10px}input{width:70px}pre{white-space:pre-wrap;font-size:12px;max-height:420px;overflow:auto}
+h3{margin:4px 0 8px}
+</style></head><body>
+<div id="wrap"><div><img id="v" src="/view.jpg"></div>
+<div class="panel"><h3>Calibrate</h3>
+<button onclick="act('calibrate_background')">1. Background (no book)</button><br>
+<button onclick="act('calibrate_book',{width_mm:+val('wmm')||null})">2. Book (open, settled)</button>
+spread width mm <input id="wmm">
+<h3>Session</h3>
+name <input id="nm" style="width:120px"> first p. <input id="fp"> last p. <input id="lp"><br>
+<button onclick="act('session_start',{name:val('nm')||null,first:+val('fp')||null,last:+val('lp')||null})">Start</button>
+<button onclick="act('session_turn',{sheets:+val('sh')})">Capture turn</button> sheets <input id="sh" value="1">
+<button onclick="act('session_finish')">Finish</button>
+<h3>Check</h3><button onclick="act('read')">Read page numbers</button>
+<label><input type="checkbox" id="ov" checked style="width:auto"> overlay</label>
+<pre id="out">%s</pre></div></div>
+<script>
+function val(i){return document.getElementById(i).value}
+function act(a,b){document.getElementById('out').textContent=a+' ...';
+ fetch('/api/'+a,{method:'POST',body:JSON.stringify(b||{})}).then(r=>r.json()).then(j=>{
+ document.getElementById('out').textContent=JSON.stringify(j,null,1)})}
+var v=document.getElementById('v');function next(){v.src=(document.getElementById('ov').checked?'/view.jpg':'/raw.jpg')+'?'+Date.now()}
+v.onload=function(){setTimeout(next,300)};v.onerror=function(){setTimeout(next,1500)};
+</script></body></html>"""
+
+
+def serve(args):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from socketserver import ThreadingMixIn
+
+    cam = Camera(args.cam)
+    lock = threading.Lock()
+    latest = {"frame": cam.frame(), "n": 0}
+    state = {"session": None}
+
+    def grab():
+        while True:
+            with lock:
+                f = cam.frame()
+            latest["frame"], latest["n"] = f, latest["n"] + 1
+
+    threading.Thread(target=grab, daemon=True).start()
+
+    def still():
+        n0 = latest["n"]
+        while latest["n"] < n0 + 3:
+            time.sleep(0.02)
+        a = latest["frame"].astype(np.float32)
+        n1 = latest["n"]
+        while latest["n"] < n1 + 1:
+            time.sleep(0.02)
+        return ((a + latest["frame"]) / 2).astype(np.uint8)
+
+    def session():
+        if state["session"] is None:
+            ptr = os.path.join(SESSIONS, "current.txt")
+            if os.path.exists(ptr):
+                with open(ptr) as f:
+                    state["session"] = Session(SESSIONS, _calib(), f.read().strip())
+        return state["session"]
+
+    def action(name, body):
+        calib = _calib()
+        if name == "calibrate_background":
+            return calibrate_background([still() for _ in range(5)], calib)
+        if name == "calibrate_book":
+            return calibrate_book(still(), calib, body.get("width_mm"))
+        if name == "read":
+            return read_now(still(), calib)
+        if name == "session_start":
+            ns = argparse.Namespace(name=body.get("name"), first=body.get("first"), last=body.get("last"))
+            state["session"] = _current_session(ns)
+            return state["session"].status()
+        s = session()
+        if s is None:
+            return {"error": "no session: press Start"}
+        if name == "session_turn":
+            rec = s.capture(still(), None if s.st["turn"] == 0 else int(body.get("sheets", 1)))
+            return {k: rec.get(k) for k in ("turn", "kind", "event", "reading", "pdf_pages", "seconds")}
+        if name == "session_finish":
+            return s.finish(ocr=bool(body.get("ocr")))
+        return {"error": "unknown action " + name}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, data, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            path = self.path.split("?")[0]
+            if path == "/":
+                s = session()
+                return self._send(200, (PAGE % json.dumps(s.status() if s else {}, indent=1)).encode(),
+                                  "text/html; charset=utf-8")
+            if path in ("/view.jpg", "/raw.jpg"):
+                img = latest["frame"]
+                if path == "/view.jpg":
+                    det = book.detect(img, _calib())
+                    img = book.draw(img, det, ["mean %.0f" % img.mean()])
+                return self._send(200, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes(),
+                                  "image/jpeg")
+            if path == "/api/status":
+                s = session()
+                return self._send(200, json.dumps(s.status() if s else {}).encode(), "application/json")
+            self._send(404, b"not found", "text/plain")
+
+        def do_POST(self):
+            name = self.path.split("?")[0].rsplit("/", 1)[-1]
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}")
+                out = action(name, body)
+            except Exception as e:  # report to the page rather than dropping the connection
+                out = {"error": "%s: %s" % (type(e).__name__, e)}
+            self._send(200, json.dumps(out, default=str).encode(), "application/json")
+
+    class Server(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+
+    print("book camera on http://%s:%d" % (args.host, args.port), flush=True)
+    Server((args.host, args.port), H).serve_forever()
+
+
+# ---------------------------------------------------------------- self test
+
+def selftest(args):
+    import synth
+    out = args.out or os.path.join("/tmp", "vision_selftest")
+    os.makedirs(out, exist_ok=True)
+    # (book style, first left page, upside down?, drop numbers on chapter pages?)
+    # Fonts: book 0 is in the digit reader's training fonts, the others are not.
+    books = [("bottom-outer", 46, False, False, "liberation/LiberationSerif-Regular.ttf"),
+             ("top-outer", 120, True, False, "lyx/cmr10.ttf"),
+             ("bottom-center", 8, False, True, "tlwg/Norasi.ttf"),
+             ("side-outer", 300, False, False, "tlwg/Kinnari.ttf"),
+             ("top-center", 18, False, False, "tlwg/Laksaman.ttf")]
+    # (sheets actually turned, sheets the arm meant to turn, chapter opener on the left?)
+    plan = [(0, 0, False), (1, 1, False), (1, 1, True), (3, 1, False), (0, 1, False), (1, 1, False)]
+    empty = synth.empty_frame()
+    totals = {"frames": 0, "read_ok": 0, "kind_ok": 0, "corner_err": [], "gutter_err": [], "secs": []}
+    for bi, (style, start, flip, drop, font) in enumerate(books):
+        synth.set_font("/usr/share/fonts/truetype/" + font)
+        cdir = os.path.join(out, "book%d" % bi)
+        os.makedirs(os.path.join(cdir, "calib"), exist_ok=True)
+        cpath = os.path.join(cdir, "calib", "calib.json")
+        for old in (cpath, os.path.join(cdir, "calib", "digits_book.npz")):
+            if os.path.exists(old):
+                os.remove(old)
+        calib = book.load_calib(cpath)
+        book.calibrate_background([empty] * 3, calib)
+        left = start
+        frames = []
+        for ti, (turned, meant, chap) in enumerate(plan):
+            left += 2 * turned
+            spread, valid = synth.make_spread(left, style, seed=1000 * bi + left, chapter_left=chap,
+                                              drop_chapter_numbers=drop)
+            frame, gt = synth.scene(spread, valid, seed=100 * bi + ti, background=empty, flip=flip,
+                                    cover=[(40, 30, 120), (90, 60, 20), (30, 80, 30), (60, 60, 60),
+                                           (20, 20, 110)][bi])
+            frames.append((frame, gt, left, turned, meant, chap))
+            cv2.imwrite(os.path.join(cdir, "frame_%d.jpg" % ti), frame)
+        global CALIB_PATH
+        CALIB_PATH = cpath
+        cal = calibrate_book(frames[0][0], calib)
+        calib = book.load_calib(cpath)
+        sess_root = os.path.join(cdir, "sessions")
+        import shutil
+        shutil.rmtree(sess_root, ignore_errors=True)
+        s = Session(sess_root, calib, "test")
+        print("\nbook %d: %s, numbers %s, start p.%d, %s, flip learned=%s (ascender ratio %.2f / %.2f)"
+              % (bi, os.path.basename(font), style, start, "upside down" if flip else "upright", cal["flip"],
+                 cal["text_score_upright"], cal["text_score_flipped"]))
+        for ti, (frame, gt, left, turned, meant, chap) in enumerate(frames):
+            rec = s.capture(frame, meant if ti else 0)
+            totals["frames"] += 1
+            det = book.detect(frame, calib)
+            cerr = gerr = None
+            if det["ok"]:
+                cerr = float(np.max(np.hypot(*(np.array(det["page_quad"]) - np.array(gt["page_quad"])).T)))
+                gerr = float(np.max(np.hypot(*(np.array(det["gutter"]) - np.array(gt["gutter"])).T)))
+                totals["corner_err"].append(cerr)
+                totals["gutter_err"].append(gerr)
+            want_kind = "start" if ti == 0 else ("ok" if turned == meant else
+                                                 "no_turn" if turned == 0 else "extra")
+            got_left = rec.get("event", {}).get("left_now")
+            rd = rec.get("reading") or {}
+            totals["read_ok"] += got_left == left
+            totals["kind_ok"] += rec["kind"] == want_kind
+            totals["secs"].append(rec["seconds"])
+            print("  turn %d: want L%-4d %-8s got L%-5s %-8s read %s/%s (%s/%s) corner err %s px gutter %s px  %.1fs"
+                  % (ti, left, want_kind, got_left, rec["kind"], rd.get("left"), rd.get("right"),
+                     rd.get("left_src"), rd.get("right_src"),
+                     "-" if cerr is None else "%.1f" % cerr, "-" if gerr is None else "%.1f" % gerr,
+                     rec["seconds"]))
+        s.finish()
+        print("  pdf: %s (%d pages)" % (s.pdf.path, s.pdf.page_count))
+    n = float(totals["frames"])
+    print("\nposition right %d/%d, event right %d/%d, corner error median %.1f max %.1f px, "
+          "gutter error median %.1f max %.1f px, %.1f s per capture"
+          % (totals["read_ok"], n, totals["kind_ok"], n, np.median(totals["corner_err"]),
+             np.max(totals["corner_err"]), np.median(totals["gutter_err"]), np.max(totals["gutter_err"]),
+             np.mean(totals["secs"])))
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--cam", type=int, default=0)
+    sub = ap.add_subparsers(dest="cmd")
+    p = sub.add_parser("snap")
+    p.add_argument("-o", "--out")
+    p = sub.add_parser("calibrate")
+    p.add_argument("what", choices=["background", "book"])
+    p.add_argument("--image")
+    p.add_argument("--width-mm", type=float)
+    p.add_argument("--single", action="store_true", help="the camera sees one page, not a spread")
+    for name in ("detect", "read"):
+        p = sub.add_parser(name)
+        p.add_argument("--image")
+    p = sub.add_parser("session")
+    p.add_argument("action", choices=["start", "turn", "status", "finish"])
+    p.add_argument("name", nargs="?")
+    p.add_argument("--first", type=int)
+    p.add_argument("--last", type=int)
+    p.add_argument("--sheets", type=int)
+    p.add_argument("--image")
+    p.add_argument("--ocr", action="store_true")
+    p = sub.add_parser("serve")
+    p.add_argument("--host", default="192.168.55.1")
+    p.add_argument("--port", type=int, default=8001)
+    p = sub.add_parser("selftest")
+    p.add_argument("--out")
+    args = ap.parse_args()
+    os.makedirs(OUT, exist_ok=True)
+
+    if args.cmd == "snap":
+        img = _frame(args)
+        path = args.out or os.path.join(OUT, "snap.jpg")
+        cv2.imwrite(path, img)
+        det = book.detect(img, _calib())
+        cv2.imwrite(os.path.join(OUT, "snap_overlay.jpg"), book.draw(img, det))
+        _print({"saved": path, "size": [img.shape[1], img.shape[0]], "mean": round(float(img.mean()), 1),
+                "book": det})
+    elif args.cmd == "calibrate":
+        calib = _calib()
+        if args.what == "background":
+            if args.image:
+                frames = [cv2.imread(args.image)]
+            else:
+                cam = Camera(args.cam)
+                frames = [cam.still() for _ in range(5)]
+                cam.close()
+            _print(calibrate_background(frames, calib))
+        else:
+            _print(calibrate_book(_frame(args), calib, args.width_mm, args.single))
+    elif args.cmd == "detect":
+        img = _frame(args)
+        det = book.detect(img, _calib())
+        cv2.imwrite(os.path.join(OUT, "detect.jpg"), book.draw(img, det))
+        if det["ok"]:
+            spread, pages = book.crop_pages(img, det)
+            cv2.imwrite(os.path.join(OUT, "spread.jpg"), spread)
+        _print(det)
+    elif args.cmd == "read":
+        _print(read_now(_frame(args), _calib()))
+    elif args.cmd == "session":
+        if args.action == "start":
+            _print(_current_session(args).status())
+        else:
+            s = _current_session()
+            if args.action == "turn":
+                rec = s.capture(_frame(args), args.sheets)
+                _print({k: rec.get(k) for k in ("turn", "kind", "event", "reading", "pdf_pages", "seconds")})
+            elif args.action == "status":
+                _print(s.status())
+            else:
+                _print(s.finish(args.ocr))
+    elif args.cmd == "serve":
+        serve(args)
+    elif args.cmd == "selftest":
+        selftest(args)
+    else:
+        ap.print_help()
+
+
+if __name__ == "__main__":
+    main()

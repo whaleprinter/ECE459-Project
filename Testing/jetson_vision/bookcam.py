@@ -10,6 +10,9 @@
   python3 bookcam.py session start [NAME] [--first N --last N]
   python3 bookcam.py session turn [--sheets 1] [--image f.jpg]
   python3 bookcam.py session status | finish [--ocr]
+  python3 bookcam.py tune [--full] [--no-apply] [--note TEXT]
+                                                setup check: sweep test exposures, pick
+                                                the best, report on mount/light/background
   python3 bookcam.py serve [--host 192.168.55.1 --port 8001]
                                                 live view + buttons in a browser
   python3 bookcam.py selftest [--out DIR]       synthetic books through everything
@@ -49,6 +52,14 @@ def _calib():
     return book.load_calib(CALIB_PATH)
 
 
+def _open_camera(args):
+    """The camera with the exposure locked at book calibration, if there was one."""
+    cam = Camera(args.cam)
+    if _calib().get("camera"):
+        cam.lock(_calib()["camera"])
+    return cam
+
+
 def _frame(args, cam=None):
     if getattr(args, "image", None):
         img = cv2.imread(args.image)
@@ -57,7 +68,7 @@ def _frame(args, cam=None):
         return img
     if cam is not None:
         return cam.still()
-    c = Camera(args.cam)
+    c = _open_camera(args)
     try:
         return c.still()
     finally:
@@ -86,12 +97,25 @@ def calibrate_background(frames, calib):
     return {"saved": os.path.join(calib["_dir"], "background.png")}
 
 
-def calibrate_book(img, calib, width_mm=None, single=False):
+FLIP_SURE = 1.25  # ascender ratio this far from 1 (either way) decides orientation
+
+
+def calibrate_book(img, calib, width_mm=None, single=False, cam_settings=None, flip=None):
+    """flip: None = decide from the text when it is clear, else keep the last
+    setting (the camera and cradle fix it, not the book); True/False = force."""
     layout = "single" if single else "spread"
-    calib.pop("flip", None)
+    if cam_settings:
+        calib["camera"] = cam_settings
+    previous = bool(calib.pop("flip", False))
     det = book.calibrate_book(img, calib, layout)
     _, pages = book.crop_pages(img, det)
-    flip, up, down = pagenum.choose_flip(*pages)
+    _, up, down = pagenum.choose_flip(*pages)
+    if flip is not None:
+        how = "set"
+    elif up >= FLIP_SURE or down >= FLIP_SURE:
+        flip, how = down >= FLIP_SURE, "from text"
+    else:
+        flip, how = previous, "kept (text unclear)"
     if flip:
         calib["flip"] = True
         det = book.calibrate_book(img, calib, layout)
@@ -101,8 +125,39 @@ def calibrate_book(img, calib, width_mm=None, single=False):
     cv2.imwrite(os.path.join(calib["_dir"], "book_calibration.jpg"), book.draw(img, det))
     spread, _ = book.crop_pages(img, det)
     cv2.imwrite(os.path.join(calib["_dir"], "book_spread.jpg"), spread)
-    return {"detection": det, "flip": bool(flip), "text_score_upright": up, "text_score_flipped": down,
+    return {"detection": det, "flip": bool(flip), "flip_how": how,
+            "text_score_upright": up, "text_score_flipped": down,
             "calib": {k: v for k, v in calib.items() if not k.startswith("_")}}
+
+
+class _NoLock:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def tune_camera(cam, calib, full=False, apply=True, note=None, lock=None, log=print):
+    """Setup check (tune.py): sweeps test exposures with the book in view and,
+    with apply, locks the best settings into the calibration."""
+    import tune
+    with lock or _NoLock():  # the sweep owns the camera until it is done
+        trials, ref = tune.sweep(cam, calib, full=full, log=log)
+        chosen = [t for t in trials if t["tag"] == "final"][-1]["settings"]
+        if apply:
+            cam.apply(chosen)
+        elif calib.get("camera"):
+            cam.apply(calib["camera"])
+        else:
+            cam.auto()
+    rep = tune.report(trials, ref, calib, note)
+    if apply:
+        calib["camera"] = chosen
+        book.save_calib(calib, CALIB_PATH)
+    return {"run": rep["run"], "report": "/tune", "dir": rep["dir"], "settings": chosen, "applied": apply,
+            "reading": rep["reading"], "trials": len(trials),
+            "checks": ["%-4s %s: %s" % (c["status"].upper(), c["check"], c["value"]) for c in rep["checks"]]}
 
 
 def read_now(img, calib):
@@ -132,8 +187,9 @@ h3{margin:4px 0 8px}
 </style></head><body>
 <div id="wrap"><div><img id="v" src="/view.jpg"></div>
 <div class="panel"><h3>Calibrate</h3>
-<button onclick="act('calibrate_background')">1. Background (no book)</button><br>
-<button onclick="act('calibrate_book',{width_mm:+val('wmm')||null})">2. Book (open, settled)</button>
+<button onclick="act('calibrate_background')">Background (optional, no book)</button><br>
+<button onclick="act('calibrate_book',{width_mm:+val('wmm')||null,flip:{auto:null,up:false,down:true}[document.getElementById('fl').value]})">Book (open, whole spread in view)</button>
+<select id="fl"><option value="auto">orientation: auto</option><option value="up">upright</option><option value="down">upside down</option></select>
 spread width mm <input id="wmm">
 <h3>Session</h3>
 name <input id="nm" style="width:120px"> first p. <input id="fp"> last p. <input id="lp"><br>
@@ -141,13 +197,20 @@ name <input id="nm" style="width:120px"> first p. <input id="fp"> last p. <input
 <button onclick="act('session_turn',{sheets:+val('sh')})">Capture turn</button> sheets <input id="sh" value="1">
 <button onclick="act('session_finish')">Finish</button>
 <h3>Check</h3><button onclick="act('read')">Read page numbers</button>
+<h3>Setup check</h3>
+<button onclick="act('tune',{full:document.getElementById('tf').checked,apply:document.getElementById('ta').checked,note:val('tn')||null})">Run test exposures</button>
+<a href="/tune" target="_blank">last report</a><br>
+<label><input type="checkbox" id="ta" checked style="width:auto"> use the best settings</label>
+<label><input type="checkbox" id="tf" style="width:auto"> full sweep (slower)</label><br>
+note <input id="tn" style="width:220px" placeholder="e.g. black felt, lamp left">
 <label><input type="checkbox" id="ov" checked style="width:auto"> overlay</label>
 <pre id="out">%s</pre></div></div>
 <script>
 function val(i){return document.getElementById(i).value}
-function act(a,b){document.getElementById('out').textContent=a+' ...';
+function act(a,b){document.getElementById('out').textContent=a+(a=='tune'?' ... (about a minute; the view pauses)':' ...');
  fetch('/api/'+a,{method:'POST',body:JSON.stringify(b||{})}).then(r=>r.json()).then(j=>{
- document.getElementById('out').textContent=JSON.stringify(j,null,1)})}
+ document.getElementById('out').textContent=JSON.stringify(j,null,1);
+ if(a=='tune'&&j.report)window.open(j.report,'_blank')})}
 var v=document.getElementById('v');function next(){v.src=(document.getElementById('ov').checked?'/view.jpg':'/raw.jpg')+'?'+Date.now()}
 v.onload=function(){setTimeout(next,300)};v.onerror=function(){setTimeout(next,1500)};
 </script></body></html>"""
@@ -157,7 +220,7 @@ def serve(args):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from socketserver import ThreadingMixIn
 
-    cam = Camera(args.cam)
+    cam = _open_camera(args)
     lock = threading.Lock()
     latest = {"frame": cam.frame(), "n": 0}
     state = {"session": None}
@@ -193,9 +256,15 @@ def serve(args):
         if name == "calibrate_background":
             return calibrate_background([still() for _ in range(5)], calib)
         if name == "calibrate_book":
-            return calibrate_book(still(), calib, body.get("width_mm"))
+            with lock:  # let auto exposure settle on the book, then keep it
+                settings = cam.lock()
+            return calibrate_book(still(), calib, body.get("width_mm"), cam_settings=settings,
+                                  flip=body.get("flip"))
         if name == "read":
             return read_now(still(), calib)
+        if name == "tune":
+            return tune_camera(cam, calib, full=bool(body.get("full")), apply=body.get("apply", True) is not False,
+                               note=body.get("note"), lock=lock)
         if name == "session_start":
             ns = argparse.Namespace(name=body.get("name"), first=body.get("first"), last=body.get("last"))
             state["session"] = _current_session(ns)
@@ -235,6 +304,22 @@ def serve(args):
                     img = book.draw(img, det, ["mean %.0f" % img.mean()])
                 return self._send(200, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes(),
                                   "image/jpeg")
+            if path == "/tune" or path.startswith("/tune/"):
+                import tune
+                d = tune.latest(_calib()["_dir"])
+                if d is None:
+                    return self._send(404, b"no setup check yet: press Run test exposures", "text/plain")
+                if path == "/tune":
+                    with open(os.path.join(d, "report.json")) as f:
+                        rep = json.load(f)
+                    return self._send(200, tune.html(rep, "/tune/").encode(), "text/html; charset=utf-8")
+                fn = os.path.join(d, os.path.basename(path))
+                if os.path.isfile(fn):
+                    with open(fn, "rb") as f:
+                        data = f.read()
+                    ctype = "image/jpeg" if fn.endswith(".jpg") else "image/png" if fn.endswith(".png") \
+                        else "application/json"
+                    return self._send(200, data, ctype)
             if path == "/api/status":
                 s = session()
                 return self._send(200, json.dumps(s.status() if s else {}).encode(), "application/json")
@@ -351,6 +436,8 @@ def main():
     p.add_argument("--image")
     p.add_argument("--width-mm", type=float)
     p.add_argument("--single", action="store_true", help="the camera sees one page, not a spread")
+    p.add_argument("--flip", choices=("auto", "up", "down"), default="auto",
+                   help="book orientation in the frame (auto keeps the last one unless the text is clear)")
     for name in ("detect", "read"):
         p = sub.add_parser(name)
         p.add_argument("--image")
@@ -362,6 +449,10 @@ def main():
     p.add_argument("--sheets", type=int)
     p.add_argument("--image")
     p.add_argument("--ocr", action="store_true")
+    p = sub.add_parser("tune", help="setup check: sweep test exposures with the book in view")
+    p.add_argument("--full", action="store_true", help="every exposure at gains 0, 32 and 64")
+    p.add_argument("--no-apply", action="store_true", help="report only, keep the current settings")
+    p.add_argument("--note", help="what changed in the setup, shown in the report")
     p = sub.add_parser("serve")
     p.add_argument("--host", default="192.168.55.1")
     p.add_argument("--port", type=int, default=8001)
@@ -384,12 +475,21 @@ def main():
             if args.image:
                 frames = [cv2.imread(args.image)]
             else:
-                cam = Camera(args.cam)
+                cam = _open_camera(args)
                 frames = [cam.still() for _ in range(5)]
                 cam.close()
             _print(calibrate_background(frames, calib))
         else:
-            _print(calibrate_book(_frame(args), calib, args.width_mm, args.single))
+            if args.image:
+                _print(calibrate_book(_frame(args), calib, args.width_mm, args.single,
+                                      flip={"auto": None, "up": False, "down": True}[args.flip]))
+            else:
+                cam = Camera(args.cam)
+                settings = cam.lock()
+                img = cam.still()
+                cam.close()
+                _print(calibrate_book(img, calib, args.width_mm, args.single, cam_settings=settings,
+                                      flip={"auto": None, "up": False, "down": True}[args.flip]))
     elif args.cmd == "detect":
         img = _frame(args)
         det = book.detect(img, _calib())
@@ -412,6 +512,14 @@ def main():
                 _print(s.status())
             else:
                 _print(s.finish(args.ocr))
+    elif args.cmd == "tune":
+        cam = Camera(args.cam)
+        try:
+            out = tune_camera(cam, _calib(), args.full, not args.no_apply, args.note)
+        finally:
+            cam.close()
+        _print(out)
+        print("report: " + os.path.join(out["dir"], "report.html"))
     elif args.cmd == "serve":
         serve(args)
     elif args.cmd == "selftest":

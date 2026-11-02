@@ -1,15 +1,20 @@
 """Finding the open book in a top-down frame: the page block, the cover, the gutter.
 
 Two masks drive it:
-  paper  pixels that look like page paper. Before calibration: bright and
-         unsaturated (Otsu on V - S). After `calibrate book`: close to the
-         paper colour learned in Lab, so cream or grey paper works too.
-  book   pixels that differ from the empty cradle (needs `calibrate background`).
-         It includes the cover, and it keeps a white cradle out of the paper mask.
+  paper  pixels that look like page paper: bright and unsaturated (Otsu on
+         V - S). With `use_paper_colour` in the calibration: close to the
+         paper colour learned in Lab instead (uneven light breaks this: one
+         page can be blue and the other grey).
+  book   pixels that differ from the empty cradle (needs `calibrate background`
+         taken at the same locked exposure as the book calibration).
 
 The paper blobs (one per page when the gutter shadow splits them) are merged,
 their convex hull is cut down to 4 corners, and each side is refitted to the
 outline with a robust line fit so the corners land between bowed page edges.
+
+That rough outline then goes to pages.fit_pages, which fits each page on its
+own (gutter line, top page edges, not the page stack). The old single-quad
+path below is the fallback when that fails.
 
 Corners are always ordered so that, after rectifying, the spread is wider than
 tall and reads the right way up (`flip`, learned at calibration). The gutter is
@@ -22,6 +27,8 @@ import os
 
 import cv2
 import numpy as np
+
+import pages as pagefit
 
 CORNER_NAMES = ("TL", "TR", "BR", "BL")
 
@@ -61,6 +68,7 @@ def calibrate_background(frames, calib):
     bg = np.median(np.stack(frames), axis=0).astype(np.uint8)
     cv2.imwrite(os.path.join(calib["_dir"], "background.png"), bg)
     calib["background"] = "background.png"
+    calib["background_camera"] = calib.get("camera")
     calib.pop("_bg", None)
     return bg
 
@@ -124,6 +132,9 @@ def _roi_mask(shape, calib):
 
 
 def book_mask(img, calib):
+    # a background taken at another exposure says the whole scene changed
+    if calib.get("camera") != calib.get("background_camera"):
+        return None
     bg = _background(calib)
     if bg is None or bg.shape[:2] != img.shape[:2]:
         return None
@@ -138,7 +149,7 @@ def book_mask(img, calib):
 
 def paper_mask(img, calib):
     roi = _roi_mask(img.shape, calib)
-    paper = calib.get("paper")
+    paper = calib.get("paper") if calib.get("use_paper_colour") else None
     if paper:
         lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
         mean = np.array(paper["mean"], np.float32)
@@ -156,6 +167,8 @@ def paper_mask(img, calib):
         m = np.where(score > thr, 255, 0).astype(np.uint8)
     m &= roi
     bm = book_mask(img, calib)
+    if bm is not None and (bm[roi > 0] > 0).mean() > 0.6:
+        bm = None  # most of the scene "changed": the light did, not the book
     if bm is not None:
         m &= cv2.dilate(bm, np.ones((5, 5), np.uint8))
     return m, bm
@@ -237,6 +250,22 @@ def fit_quad(contours):
     return refine_quad(order_corners(quad), pts)
 
 
+def quad_problem(quad, shape):
+    """Why this outline can't be a page block, or None. A real spread lies
+    inside the frame and is close to a rectangle."""
+    H, W = shape[:2]
+    q = np.asarray(quad, np.float64)
+    if (q[:, 0] < 2).any() or (q[:, 1] < 2).any() or (q[:, 0] > W - 3).any() or (q[:, 1] > H - 3).any():
+        return "page outline runs off the frame"
+    for i in range(4):
+        a, b = q[i - 1] - q[i], q[(i + 1) % 4] - q[i]
+        cos = a.dot(b) / max(np.hypot(*a) * np.hypot(*b), 1e-9)
+        ang = np.degrees(np.arccos(np.clip(cos, -1, 1)))
+        if not 65 < ang < 115:
+            return "page outline is not rectangular (corner %.0f deg)" % ang
+    return None
+
+
 def canonical(quad, layout="spread", flip=False):
     """Roll the corners so the rectified image is landscape for a spread
     (portrait for a single page), then turn it 180 deg if `flip`."""
@@ -312,6 +341,9 @@ def detect(img, calib):
     if not blobs:
         return _fail("no paper found")
     quad = canonical(fit_quad(blobs), layout, flip)
+    bad = quad_problem(quad, img.shape)
+    if bad:
+        return _fail(bad, page_quad=quad.round(1).tolist())
     book_quad = None
     if bm is not None:
         bb = _blobs(bm & _roi_mask(img.shape, calib), 0.03)
@@ -325,7 +357,25 @@ def detect(img, calib):
            "book_quad": None if book_quad is None else book_quad.round(1).tolist(),
            "size_px": [w, h], "area_frac": round(area_frac, 4), "aspect": round(aspect, 3)}
 
-    if layout == "spread":
+    fit = pagefit.fit_pages(img, quad) if layout == "spread" and not calib.get("one_quad") else None
+    if fit is not None:
+        L, R = np.float32(fit["pages"][0]), np.float32(fit["pages"][1])
+        quad2 = np.float32([L[0], R[1], R[2], L[3]])
+        if quad_problem(quad2, img.shape) is None:
+            quad = quad2
+            w, h = rect_size(quad)
+            area_frac = float(cv2.contourArea(quad)) / (W * H)
+            aspect = w / float(max(h, 1))
+            wl, wr = fit["widths"]["left"], fit["widths"]["right"]
+            det.update(page_quad=quad.round(1).tolist(), size_px=[w, h], area_frac=round(area_frac, 4),
+                       aspect=round(aspect, 3), pages=fit["pages"], gutter=fit["gutter"],
+                       gutter_x=int(w * rect_size(L)[0] / float(rect_size(L)[0] + rect_size(R)[0])),
+                       gutter_method="pages", gutter_strength=fit["gutter_fit"]["depth"],
+                       outer_from=fit["outer_from"], page_widths=[wl, wr])
+            det["gutter_frac"] = round(det["gutter_x"] / float(w), 4)
+        else:
+            fit = None
+    if fit is None and layout == "spread":
         spread = rectify(img, quad)
         gray = cv2.cvtColor(spread, cv2.COLOR_BGR2GRAY)
         smask = rectify(pm, quad)
@@ -336,7 +386,7 @@ def detect(img, calib):
         g = cv2.perspectiveTransform(np.array([[[gx, 0]], [[gx, h - 1]]], np.float32), Minv)
         det.update(gutter=g.reshape(2, 2).round(1).tolist(), gutter_x=int(gx),
                    gutter_frac=round(gx / float(w), 4), gutter_method=method, gutter_strength=strength)
-    else:
+    elif fit is None:
         det.update(gutter=None, gutter_x=None, gutter_frac=None)
 
     ref = calib.get("book")
@@ -356,6 +406,8 @@ def detect(img, calib):
 def crop_pages(img, det, trim=0.01):
     """-> (rectified spread, [left page, right page]) or a single page."""
     spread = rectify(img, det["page_quad"])
+    if det.get("pages"):  # each page fitted on its own: crop exactly to it
+        return spread, [rectify(img, q) for q in det["pages"]]
     h, w = spread.shape[:2]
     gx = det.get("gutter_x")
     if gx is None:
@@ -374,6 +426,8 @@ def draw(img, det, extra_lines=()):
         for name, (x, y) in zip(CORNER_NAMES, q):
             cv2.circle(view, (int(x), int(y)), 7, (0, 0, 255), -1)
             cv2.putText(view, name, (int(x) + 8, int(y) - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+    for q in det.get("pages") or ():
+        cv2.polylines(view, [np.int32(q).reshape(-1, 1, 2)], True, (0, 220, 0) if det["ok"] else (0, 160, 255), 2)
     if det.get("gutter"):
         (x0, y0), (x1, y1) = det["gutter"]
         cv2.line(view, (int(x0), int(y0)), (int(x1), int(y1)), (0, 0, 255), 2)

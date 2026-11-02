@@ -49,7 +49,26 @@ def _expand(pattern):
 def binarize(gray_crop):
     up = cv2.resize(gray_crop, None, fx=UP, fy=UP, interpolation=cv2.INTER_CUBIC)
     _, ink = cv2.threshold(up, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    return ink
+    return deslant(ink)
+
+
+def deslant(ink, min_skew=0.08):
+    """Shears italic numbers upright. The slant comes from the ink's second
+    moments: in a row of upright digits x and y are uncorrelated, in italics
+    the tops lean right. Upright text (the rendered training digits) measures
+    ~0 and is left alone."""
+    m = cv2.moments(ink, binaryImage=True)
+    if m["mu02"] < 1e-6:
+        return ink
+    skew = m["mu11"] / m["mu02"]
+    if abs(skew) < min_skew:
+        return ink
+    skew = float(np.clip(skew, -0.6, 0.6))
+    h, w = ink.shape
+    cy = m["m01"] / m["m00"]
+    pad = int(abs(skew) * h) + 2
+    A = np.float32([[1, -skew, skew * cy + pad], [0, 1, 0]])  # x' = x - skew*(y - cy)
+    return cv2.warpAffine(ink, A, (w + 2 * pad, h), flags=cv2.INTER_NEAREST)
 
 
 def blobs(gray_crop):
@@ -175,6 +194,8 @@ def synth_samples(seed=0):
 
 FONT_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calib", "digits_fonts.npz")
 N_PCA = 40
+MAX_NEAR_READ = 6.0   # glyphs this close to known digits may name a number
+MAX_NEAR_TEST = 9.0   # this close: only tested against the expected number
 
 
 class DigitKNN:
@@ -235,9 +256,9 @@ class DigitKNN:
         if not 1 <= len(bl) <= 4:
             return None
         hs = [b[3] for b in bl]
-        if max(hs) > 1.2 * min(hs):
+        if max(hs) > 1.3 * min(hs):
             return None  # words mix x-height and ascenders; digits do not
-        Ps, feats = [], []
+        Ps, feats, worst = [], [], 0.0
         for b in bl:
             guess = b[2] / (0.55 * b[3])
             best = None
@@ -250,8 +271,9 @@ class DigitKNN:
                 P, near, f = self._probs(gl)
                 if best is None or near < best[1]:
                     best = (P, near, f)
-            if best is None or best[1] > 6.0:
+            if best is None or best[1] > MAX_NEAR_TEST:
                 return None
+            worst = max(worst, best[1])
             Ps.append(best[0])
             feats.append(best[2])
         P = np.vstack(Ps)
@@ -259,10 +281,10 @@ class DigitKNN:
             return None
         top = P.max(1)
         text = "".join(str(int(i)) for i in P.argmax(1))
-        if top.min() < 0.45 or (len(text) > 1 and text[0] == "0"):
+        if top.min() < 0.45 or (len(text) > 1 and text[0] == "0") or worst > MAX_NEAR_READ:
             text = None
         return {"text": text, "conf": float(np.exp(np.log(top).mean())), "P": P,
-                "feats": np.vstack(feats)}
+                "feats": np.vstack(feats), "near": round(worst, 2)}
 
     @staticmethod
     def prob(reading, value):

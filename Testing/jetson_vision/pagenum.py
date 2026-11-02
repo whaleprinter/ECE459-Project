@@ -254,7 +254,7 @@ def read_spread(pages, sides=("left", "right"), prior=None, expected_left=None, 
                     _, big = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
                     canvas_parts.append(big)
                     slots.append({"page": pi, "side": side, "zone": zone, "box": pbox, "piece": piece,
-                                  "group": group, "origin": (x0, y0), "scale": s,
+                                  "group": group, "origin": (x0, y0), "scale": s, "ch": ch,
                                   "hpos": _hpos(pbox, flat.shape[1], side)})
     result = {"left": None, "right": None, "left_src": None, "right_src": None,
               "style": "D", "confidence": 0.0, "candidates": [], "ocr_calls": 0}
@@ -323,6 +323,9 @@ def read_spread(pages, sides=("left", "right"), prior=None, expected_left=None, 
         for gi, g in enumerate(groups):
             if g is None or gi in words_alpha:
                 continue
+            slot = first_slot[gi]
+            if slot["box"][3] < 0.85 * slot["ch"]:
+                continue  # digits are cap height: a line this short is a fragment
             rd = knn.read(g["crop"])
             if rd is None:
                 continue

@@ -18,8 +18,10 @@ Finds the open book, reads its page numbers wherever they are printed, tracks ho
 
 | File | Does |
 |---|---|
-| `camera.py` | V4L2 capture, fresh averaged stills |
-| `book.py` | book and page-block detection, corners, gutter, rectified crops, calibration, optional pixel-to-mm homography |
+| `camera.py` | V4L2 capture, fresh averaged stills, exposure / gain / white-balance controls (ioctl) |
+| `tune.py` | setup check: sweeps test exposures, picks the best, reports on mount, focus, light, background |
+| `book.py` | rough spread outline, corners, rectified crops, calibration, optional pixel-to-mm homography |
+| `pages.py` | each page on its own: gutter line, top page edges (not the page stack), page-width check |
 | `pagenum.py` | page-number candidates, one batched Tesseract call per spread, joint left/right decoding, orientation, `PageTracker` |
 | `digits.py` | small digit reader (HOG + kNN) for numbers too small for Tesseract; learns the book's own digits |
 | `pdfout.py` | append-only session PDF (incremental updates, page labels, footers) |
@@ -40,15 +42,14 @@ scp Testing/jetson_vision/*.py lalitha@192.168.55.1:vision/
    ssh lalitha@192.168.55.1 'cd ~/vision && (setsid nohup python3 -u bookcam.py serve > ~/vision/serve.log 2>&1 < /dev/null &)'
    ```
    Open http://192.168.55.1:8001. The overlay draws the page block (green), the cover (blue), the gutter (red) and the corners TL/TR/BR/BL.
-2. **Background**: empty cradle, no book, arm out of view, then press "1. Background".
-3. **Book**: book open and flat, arm out of view, then press "2. Book". Optionally give the spread width in mm first so PDF pages come out at true size and corners can be scaled. Calibration learns:
-   - the paper colour (Lab), so cream or grey paper works,
-   - the book's size and shape in the frame (later frames that differ by more than 30%, such as the arm in view, are rejected rather than misread),
-   - the search area around the book,
-   - the gutter position,
-   - which way up the book is (from the ascender/descender balance of the text; Tesseract's confidence can't tell upside-down pages apart).
+2. **Book**: book open and flat, the whole spread in view, arm out of view, then press "Book". Optionally give the spread width in mm first so PDF pages come out at true size and corners can be scaled. Calibration:
+   - lets auto exposure and white balance settle on the book, then **locks** them with the gain (`calib["camera"]`), reapplied whenever the camera is opened. The setup check below picks better settings than auto does. Left on auto, the camera darkens everything as soon as the white book is in view.
+   - learns the book's size and shape in the frame (later frames that differ by more than 30%, such as the arm in view, are rejected rather than misread), the search area and the gutter position,
+   - sets which way up the book is. The text decides only when it is clear (ascender ratio beyond 1.25 either way); otherwise the last setting is kept, because the camera and cradle fix the orientation, not the book. Force it with the orientation menu (or `--flip up|down`).
+   - refuses an outline that runs off the frame or isn't close to a rectangle, instead of saving it.
 
    Run it again whenever the camera or cradle moves, or for a new book.
+3. **Background** (optional, after step 2, book removed): press "Background". It is used only when it was taken at the same locked exposure as the book calibration.
 4. The first session builds the digit reader's font set once (~25 s) and caches it in `calib/digits_fonts.npz`.
 
 Stop the page (it holds the camera) with:
@@ -56,6 +57,44 @@ Stop the page (it holds the camera) with:
 ```bash
 ssh lalitha@192.168.55.1 'pkill -f "[b]ookcam.py serve"'
 ```
+
+## Setup check (test exposures)
+
+Run it whenever you change the mount, the background or the lighting: book open in the cradle, whole spread in view, arm out of the way. On the page: **Run test exposures** (add a note such as "black felt, lamp left" so runs are easy to tell apart). From the command line (stop `serve` first):
+
+```bash
+python3 bookcam.py tune --note "black felt, two lamps"
+python3 bookcam.py tune --no-apply     # report only, keep the current settings
+python3 bookcam.py tune --full         # every exposure at gains 0, 32, 64 too
+```
+
+About a minute (the live view pauses). It:
+1. lets auto mode settle and finds the book once (nothing moves during the sweep),
+2. tries 8 white balances at auto's exposure and keeps the one where the paper is greyest. This comes first, because with the wrong white balance one colour channel clips long before the paper is bright,
+3. steps up through the camera's exposures at gain 0 until the paper clips. The C260 snaps exposure to steps (250–333 give the same picture), so the sweep uses its real steps: 50, 83, 167, 250, 360, 417, 500, 625, 700, 833, 1000, 1250 (units of 0.1 ms). Gain is added only if nothing clipped and the longest exposure is still dark,
+4. keeps the exposure with the clearest text (ink-to-paper contrast over noise) whose paper doesn't clip, reads the page numbers with it, and (unless "use the best settings" is unticked) locks it into the calibration.
+
+Every trial waits until the frame brightness stops changing, so it never measures the previous setting.
+
+The report (http://192.168.55.1:8001/tune, also `calib/tune/run_NNN/report.html`) has pass / warn / fail checks with what to do:
+
+| Check | Measures | Pass |
+|---|---|---|
+| Book in view, fills the frame | detection, share of the frame | ≥ 50% |
+| Text size | median letter height in px (page numbers are about this size) | ≥ 12 px |
+| Focus | edge blur from the steepest edges per unit contrast | ≤ 0.7 px |
+| Light: left vs right page | dimmer page / brighter | ≥ 85% |
+| Light: across each page | darkest / brightest part of the paper | ≥ 80% |
+| Light colour | colour difference between the pages (mixed daylight and lamp light) | < 6 Lab |
+| White balance | paper tint at the best setting | < 8 Lab |
+| Glare | blown-out page pixels | < 0.2% |
+| Text contrast | ink-to-paper contrast over noise | ≥ 12 |
+| Background | how much darker than the paper, and whether it is textured | ≥ 50% darker |
+| Page numbers | both read? | both read |
+
+It also shows a **before/now table against the previous run**, the chosen frame with the detected pages, and a contact sheet of every test exposure. `calib/tune/history.jsonl` keeps one line per run.
+
+First runs (2026-11-02, wood and acrylic background, window light): exposure 417, gain 0, 10000 K. Fails on text size (~8 px letters) and light colour (pages differ by ~20); warns on left/right light (72%) and paper tint (13: the light is bluer than the camera's white balance can correct).
 
 ## A session
 
@@ -91,13 +130,20 @@ Other commands: `snap`, `detect [--image f.jpg]`, `read [--image f.jpg]`. Any co
 
 ## How it works
 
-**Book edges.** The paper mask comes from the learned paper colour (or "bright and unsaturated" before calibration), limited to pixels that differ from the empty-cradle background. Its blobs (one per page when the gutter shadow splits them) are merged. Their hull is cut to 4 corners, and each side is refitted to the outline with a robust line fit, so corners land between bowed page edges. The corners are ordered so the rectified spread is landscape and upright. The gutter is the darkest column near the middle (the spine shadow), or failing that the notch where the curved pages dip into the spine. The page block is warped to a rectangle and split at the gutter.
+**Book edges.**
+1. *Rough outline.* Paper is "bright and unsaturated" (Otsu on V − S). Its blobs are merged, the hull is cut to 4 corners and each side refitted with a robust line fit. The learned paper colour is off by default (`use_paper_colour`): under window light one page came out blue and the other grey.
+2. *Each page* (`pages.py`). The rough spread is rectified with a margin.
+   - Letters are found (small dark components on paper-bright ground), and each page's text block is its densest span of ink, so specks along the page stack drop out.
+   - The gutter is a robust line through the darkest column of many row bands, so a slanted spine is fine.
+   - From the text block outward, every row (column, for top and bottom) is scanned until the smooth margin stops: a brightness step, page-stack stripes or the background. A robust line through those points is the edge.
+   - Both pages are the same width, and a missed edge always lands too far out (on the stack or the cover), so when the widths disagree by more than 2% the narrower one is used for both. On the first real book the right-hand stack was invisible under the light, and this put the edge on the top page.
+3. Each page is cropped from its own quad. If the per-page fit fails, the old single-outline split at the gutter is used.
 
 **Page numbers, wherever they are.**
 1. On each page, text lines are found from connected ink.
 2. The candidates are the outermost lines: top two and bottom two rows, plus short lines in the outer margins. Long lines (running heads) contribute only their two ends.
 3. Every candidate from both pages goes into one stacked image for a single Tesseract call. Short lines go in at three scales and their readings vote.
-4. The digit reader reads the same short lines. Given the expected number, it also scores "is this 48?" directly against the glyphs, which rescues blurry numbers.
+4. The digit reader reads the same short lines. Italic numbers are sheared upright first (slant from the ink's moments). Glyphs close to known digits (distance ≤ 6) can name a number; looser matches (≤ 9) are only tested against the expected number ("is this 48?"), which rescues blurry numbers, and are learned once the page sequence confirms them.
 5. The spread is decoded jointly: right = left + 1, left even and right odd, the token alone or at the end of its line, in the zone where this book's numbers were found before, and near the expected page.
 
 **Tracking.**
@@ -127,9 +173,17 @@ It runs 5 synthetic books (one upside down) × 6 captures each, including a chap
 - corner error ≤ 3.2 px, gutter error ≤ 2.8 px,
 - ~2 s per capture.
 
+## First real book (2026-11-02)
+
+Hardcover physics text, pp. 216/217, window daylight from one side, C260 at 1280×960.
+- Outline: both pages fitted, crops hold only the top page (left edge found, right edge from the left page's width).
+- Numbers: italic, ~7 px tall. "216" read by Tesseract (2 scales) and confirmed by the digit reader (P = 0.80 vs ≤ 0.42 for neighbours); "217" is not readable and is inferred.
+- Saved test frames on the Jetson: `~/vision/out/real0.jpg`, `real1.jpg`, `wb10000_e250.jpg` (locked exposure), `real2_cut_top.jpg` (book partly out of frame; correctly rejected).
+
 ## Limits and next steps
 
 - **Resolution is the main risk.** With the C260 at 1280×960 and the book filling the frame, 10 pt page numbers are ~9 px tall, the edge of what anything can read. Mount the camera so the book fills the frame. A higher-resolution camera (1080p or more) would give much more margin. Tesseract alone misses many numbers at this size, which is why `digits.py` exists.
-- Synthetic frames are not a real book: retune on the mounted camera (`calib/book_calibration.jpg`, `log.jsonl` candidates). Real books add page curl near the gutter (no de-warping yet), glare and the arm's shadow.
+- **Setup**: a matte dark background and even lighting from both sides (no window light) would make every step more reliable.
+- Synthetic frames are not a real book: keep retuning on the mounted camera (`calib/book_calibration.jpg`, `log.jsonl` candidates). Real books add page curl near the gutter (no de-warping yet), glare and the arm's shadow.
 - Only lowercase roman numerals (front matter) and arabic numbers are read.
 - `H_machine` (pixel to machine mm through `book.set_machine_points`) is supported, but no target has been measured yet.

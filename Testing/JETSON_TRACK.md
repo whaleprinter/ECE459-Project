@@ -47,6 +47,8 @@ Host to Mega, one line each, wait for `ok` or `err ...` before the next:
 | `HOME`, `HOME_T`, `HOME_R` | home both axes or one (`ok` when finished) |
 | `MEASURE_T` | with theta homed, sweep right to the `theta_max` switch and save the point 2 deg short of it as the theta maximum (EEPROM) |
 | `TMAX <deg>` / `TMAX` | set the theta maximum by hand (saved) / go back to `TEMP_THETA_MAX_DEG` |
+| `SET_HOMED T <deg> R <mm>` | manual override: the arm was placed by hand at this pose; the axes named are homed there, nothing moves |
+| `SWITCHES OFF` / `SWITCHES ON` | ignore the limit switches (unplugged) until the next reset / use them again. While off, `HOME` and `HOME_T` are refused |
 
 Single characters, handled at once (no newline needed): `?` status line, `!` stop now and empty the queue.
 

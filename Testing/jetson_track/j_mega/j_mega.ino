@@ -17,6 +17,13 @@
                               (r is the distance from the center)
      I                        config line (limits, speeds, steps per unit)
      CLEAR                    clear a limit switch alarm
+     SET_HOMED T <deg> R <mm> manual override: the arm is placed by hand at
+                              this pose, call that axis homed without moving
+                              (either part can be left out); no switch used
+     SWITCHES OFF, SWITCHES ON  ignore the limit switches (when they are
+                              unplugged) / use them again; OFF lasts until
+                              the next reset. While OFF, HOME and HOME_T are
+                              refused for theta: use SET_HOMED
    One character, handled at once, no Enter needed:
      ?                        status: S state=idle|run|homing|alarm theta= r=
                               queue= feed= speed= alarm= limits= homed=
@@ -268,7 +275,8 @@ int8_t curSign[2];
 const int limitPin[4] = { LIMIT_THETA_MIN_PIN, LIMIT_THETA_MAX_PIN, LIMIT_R_MIN_PIN, LIMIT_R_MAX_PIN };
 const char *const limitName[4] = { "theta_min", "theta_max", "r_min", "r_max" };
 volatile uint8_t *limitReg[4];
-uint8_t limitMask[4];          // 0 = not fitted
+uint8_t limitMask[4];          // 0 = not fitted, or SWITCHES OFF
+bool switchesOff = false;      // SWITCHES OFF: every switch ignored until SWITCHES ON or a reset
 uint8_t curSwitch[2];          // switch ahead of each axis in the running move
 uint8_t curBehind[2];          // switch behind it (catches swapped pins)
 bool behindHeld[2];            // the switch behind was pressed when the move started
@@ -720,7 +728,8 @@ void printConfig() {
   Serial.print(" queue=");
   Serial.print(QUEUE_SIZE - 1);
   Serial.print(" switches=");
-  Serial.print((limitMask[0] != 0) + (limitMask[1] != 0) + (limitMask[2] != 0) + (limitMask[3] != 0));
+  if (switchesOff) Serial.print("off");
+  else Serial.print((limitMask[0] != 0) + (limitMask[1] != 0) + (limitMask[2] != 0) + (limitMask[3] != 0));
   Serial.print(" theta_home=");
   Serial.print(limitMask[homeSwitch(AXIS_THETA)] ? "switch" : "manual");
   Serial.print(" r_home=");
@@ -729,6 +738,10 @@ void printConfig() {
 
 // "# switches: theta_min released, theta_max not fitted, ..." (startup)
 void printSwitches() {
+  if (switchesOff) {
+    Serial.println("# switches: OFF (SWITCHES OFF), nothing stops theta at its ends");
+    return;
+  }
   Serial.print("# switches:");
   for (int sw = 0; sw < 4; sw++) {
     Serial.print(sw ? ", " : " ");
@@ -807,6 +820,59 @@ void setAxisPosition(int a, float v) {
   axisPos[a] = unitsToSteps(a, v);
   qPos[a] = axisPos[a];
   interrupts();
+}
+
+// SWITCHES OFF / ON
+void setSwitches(bool on) {
+  noInterrupts();
+  switchesOff = !on;
+  for (int sw = 0; sw < 4; sw++) {
+    if (on) initLimit(sw);
+    else limitMask[sw] = 0;
+  }
+  interrupts();
+  printSwitches();
+  if (on && limitPressed(0) && limitPressed(1))
+    Serial.println("# theta_min and theta_max both read pressed: are the switches plugged in?");
+  Serial.println("ok");
+}
+
+// SET_HOMED T <deg> R <mm>: the manual override. The axes named are homed
+// where they stand, at the values given; nothing moves.
+void setHomed(char *p) {
+  bool has[2] = { false, false };
+  float v[2] = { 0, 0 };
+  const float lo[2] = { TEMP_THETA_MIN_DEG, TEMP_R_MIN_MM }, hi[2] = { THETA_MAX_LIMIT, TEMP_R_MAX_MM };
+  while (*p == ' ') p++;
+  while (*p != '\0') {
+    char letter = *p++;
+    int a = letter == 'T' ? AXIS_THETA : letter == 'R' ? AXIS_R : -1;
+    if (a < 0) { Serial.println("err SET_HOMED takes T <deg> and/or R <mm>"); return; }
+    char *end;
+    v[a] = strtod(p, &end);
+    if (end == p) { Serial.println("err bad number"); return; }
+    if (v[a] < lo[a] - LIMIT_TOL || v[a] > hi[a] + LIMIT_TOL) {
+      Serial.print("err ");
+      Serial.print(axisName[a]);
+      Serial.println(" out of range");
+      return;
+    }
+    has[a] = true;
+    p = end;
+    while (*p == ' ') p++;
+  }
+  if (!has[0] && !has[1]) { Serial.println("err SET_HOMED takes T <deg> and/or R <mm>"); return; }
+  for (int a = 0; a < 2; a++) {
+    if (!has[a]) continue;
+    setAxisPosition(a, constrain(v[a], lo[a], hi[a]));
+    homed[a] = true;
+    Serial.print("# ");
+    Serial.print(axisName[a]);
+    Serial.print(" set as homed by hand (no switch used), now at ");
+    printAxisAt(a);
+    Serial.println();
+  }
+  Serial.println("ok");
 }
 
 void startHoming(bool theta, bool r) {
@@ -1016,7 +1082,19 @@ void processCommand(char *command) {
   if (strcmp(command, "HOME") == 0 || homeT || homeR) {
     if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
     if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    if (switchesOff && !homeR) { Serial.println("err switches are off: SWITCHES ON, or set theta by hand with SET_HOMED"); return; }
     startHoming(!homeR, !homeT);   // "ok" when it is finished
+    return;
+  }
+  if (strncmp(command, "SET_HOMED", 9) == 0 && (command[9] == ' ' || command[9] == '\0')) {
+    if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    setHomed(command + 9);
+    return;
+  }
+  if (strcmp(command, "SWITCHES OFF") == 0 || strcmp(command, "SWITCHES ON") == 0) {
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    setSwitches(command[10] == 'N');
     return;
   }
   if (strcmp(command, "MEASURE_T") == 0) {
@@ -1187,7 +1265,9 @@ void setup() {
   Serial.println(" steps/mm)");
   printConfig();
   printSwitches();
-  Serial.println("# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R");
+  if (limitPressed(0) && limitPressed(1))
+    Serial.println("# theta_min and theta_max both read pressed: switches unplugged? SWITCHES OFF ignores them");
+  Serial.println("# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R (or SET_HOMED by hand)");
 }
 
 void loop() {

@@ -13,6 +13,11 @@ Drives the `j_mega` sketch (`Testing/jetson_track/j_mega`) over USB serial. Pyth
 
 Opening the serial port resets the Mega, which then knows no positions: every move is refused until its axis is homed. Place the carriage at r = 0 by hand (r has no switch yet), then press Home "Both" on the page (or send `HOME`). theta goes left to its switch, backs off, touches it again slowly and ends 2 deg off it; r takes its current position as 0. `HOME_T` / `HOME_R` (or the θ and r buttons) home one axis. STOP aborts homing.
 
+**Without the limit switches** (taken out, for example): unplugged normally closed switches read as pressed, so homing and every θ move would stop with an alarm (the Mega's startup says when both θ switches read pressed). On the page:
+1. "Switches off" (two clicks): the Mega ignores the switches until it resets. Home θ is refused while they are off.
+2. Place the arm by hand, type where it is in the Override θ and r boxes, and "Set as homed" (two clicks). Nothing moves; both axes count as homed at that pose.
+Nothing stops θ at its ends while the switches are off: the soft limits (θ 2 to the θ max, r 0 to 144.59) are all that's left, and they are only right if the pose you typed is. "Switches on" (one click), or a reset, turns them back on.
+
 r is measured from the center: place the carriage at the center before homing r. Its maximum is 144.59 mm.
 
 Once after homing (and again whenever the switches move): press "Sweep max". The arm goes right until the θ_max switch trips; the page shows where it tripped, how far apart the switches are, the middle of the sweep and the new θ maximum (2° short of the switch), saved on the Mega. It also shows the `#define TEMP_THETA_MAX_DEG` line to copy into `j_mega` if you want that value as the code's default. The θ max box with "Set" changes it by hand; "Code value" goes back to the value in the code.

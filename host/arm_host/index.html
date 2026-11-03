@@ -150,6 +150,13 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
       </div>
       <div class="row hint" id="sweepInfo" style="display:block"></div>
       <div class="row">
+        <span title="Skip homing: place the arm by hand, type where it is, and confirm">Override</span>
+        <label>θ <input type="number" id="ovT" step="0.1" title="where θ is now, degrees"></label>
+        <label>r <input type="number" id="ovR" step="0.1" title="where r is now, mm from the center"></label>
+        <button id="setHomed" title="SET_HOMED: call both axes homed at this pose without moving. Click twice to confirm.">Set as homed</button>
+        <button id="switches" title="SWITCHES OFF / ON: ignore the limit switches (unplugged) until the Mega resets. Turning them off takes two clicks.">Switches off</button>
+      </div>
+      <div class="row">
         <span>Feed</span><input type="range" id="feed" min="5" max="100" step="5" value="100"><b id="feedVal">100%</b>
       </div>
       <div class="jog">
@@ -506,6 +513,38 @@ $("measure").onclick = () => {
   });
 };
 let tmaxEdited = false;
+
+// Two clicks to do something risky: the first arms the button for 4 s, the
+// second does it. needsConfirm() false = one click is enough.
+function twoClick(btn, armedText, action, needsConfirm = () => true) {
+  let timer = null;
+  btn.addEventListener("click", () => {
+    if (!needsConfirm()) return action();
+    if (btn.dataset.armed) {
+      clearTimeout(timer); disarm(); action();
+    } else {
+      btn.dataset.armed = "1"; btn.dataset.text = btn.textContent;
+      btn.textContent = armedText; btn.classList.add("danger");
+      timer = setTimeout(disarm, 4000);
+    }
+  });
+  function disarm() { delete btn.dataset.armed; btn.textContent = btn.dataset.text; btn.classList.remove("danger"); }
+}
+let ovEdited = false;
+$("ovT").oninput = $("ovR").oninput = () => { ovEdited = true; };
+twoClick($("setHomed"), "Click again: skip homing", () => {
+  const t = parseFloat($("ovT").value), r = parseFloat($("ovR").value);
+  if (!isFinite(t) || !isFinite(r)) return notice("type where θ and r are now first");
+  act(async () => { await api("/api/set_homed", { theta: t, r }); ovEdited = false; notice(`set as homed by hand at θ ${t}°, r ${r} mm (no homing)`); });
+});
+const switchesOff = () => cfg && cfg.switches === "off";
+twoClick($("switches"), "Click again: switches off", () => {
+  const on = switchesOff();
+  act(async () => {
+    await api("/api/switches", { on });
+    notice(on ? "limit switches back on" : "limit switches off until the Mega resets: nothing stops θ at its ends");
+  });
+}, () => !switchesOff());   // turning them back on is one click
 $("tmax").oninput = () => { tmaxEdited = true; };
 $("setTmax").onclick = () => {
   const v = parseFloat($("tmax").value);
@@ -550,9 +589,14 @@ function render() {
   $("mQueue").textContent = connected ? `${q} of ${qmax} moves` : "-";
   $("mSpeed").textContent = typeof st.speed === "number" ? `${st.speed}% (feed ${st.feed}%)` : "-";
   $("mAlarm").textContent = connected ? (st.alarm || m.alarm || "none") : "-";
-  $("mLimits").textContent = connected ? (st.limits === "off" ? "not fitted" : (st.limits || "-")) : "-";
+  $("mLimits").textContent = connected ? (switchesOff() ? "OFF (ignored until reset)" : st.limits === "off" ? "not fitted" : (st.limits || "-")) : "-";
   $("mEvent").textContent = m ? (m.last_event || "-") : "-";
   if (!tmaxEdited && document.activeElement !== $("tmax")) $("tmax").value = cfg ? cfg.theta_max : "";
+  if (!ovEdited && ![$("ovT"), $("ovR")].includes(document.activeElement)) {
+    $("ovT").value = typeof st.theta === "number" && st.homed && st.homed.includes("theta") ? st.theta.toFixed(2) : (cfg ? cfg.theta_min : "");
+    $("ovR").value = typeof st.r === "number" && st.homed && st.homed.includes("r") ? st.r.toFixed(2) : 0;
+  }
+  if (!$("switches").dataset.armed) $("switches").textContent = switchesOff() ? "Switches on" : "Switches off";
   const ms = m && m.measured;
   $("sweepInfo").textContent = !ms ? "Sweep max: home θ first; the arm goes right until the θ_max switch trips." :
     `Swept at ${ms.time}: switch at ${ms.trip.toFixed(3)}°, switches ${ms.span.toFixed(3)}° apart, middle ${ms.middle.toFixed(3)}°` +
@@ -564,6 +608,8 @@ function render() {
     cfg.theta_home === undefined ? "This j_mega build has no homing (its config has no theta_home): flash the latest j_mega." :
     (st.alarm && st.alarm !== "none") ? "Limit switch alarm: Clear alarm, then home that axis again." :
     st.state === "homing" ? "Homing… STOP aborts it." :
+    (switchesOff() && st.homed !== "theta,r") ? "Limit switches are off: Home θ is refused. Place the arm by hand, type its θ and r under Override, then Set as homed (two clicks)." :
+    switchesOff() ? "Limit switches are off: nothing stops θ at its ends. They come back on when the Mega resets." :
     (st.homed && st.homed !== "theta,r") ? "Not every axis is homed: moves of an unhomed axis are refused. Place r by hand, then Home." : "";
 
   const r = s.runner;
@@ -595,7 +641,7 @@ function render() {
   $("stop").disabled = !connected;
   $("disconnect").disabled = !connected || busy;
   const homing = st.state === "homing";
-  for (const id of ["send", "goto", "home", "clearAlarm", "homeAll", "homeT", "homeR", "measure", "setTmax", "resetTmax"]) $(id).disabled = !connected || busy || homing;
+  for (const id of ["send", "goto", "home", "clearAlarm", "homeAll", "homeT", "homeR", "measure", "setTmax", "resetTmax", "setHomed", "switches"]) $(id).disabled = !connected || busy || homing;
   document.querySelectorAll("[data-jog]").forEach(b => b.disabled = !connected || busy);
   // the connected port is always listed, and selected
   const ports = s.ports.slice();

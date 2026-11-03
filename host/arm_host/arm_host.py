@@ -6,6 +6,8 @@ Talks to the Mega over USB serial (115200 baud) with the j_mega protocol:
   "HOME", "HOME_T", "HOME_R"  home both axes or one ("ok" when finished)
   "MEASURE_T"               find the right theta switch, set the theta maximum
   "TMAX <deg>", "TMAX"      set the theta maximum by hand / back to the code's value
+  "SET_HOMED T <deg> R <mm>" manual override: call the axes homed at this pose, nothing moves
+  "SWITCHES OFF" / "ON"     ignore the limit switches until the next reset / use them again
   "P", "I", "CLEAR"         position, config line, clear an alarm
   "?" and "!"               one character, no newline: status line, stop now
 The Mega also sends "done" (queue empty and stopped), "stopped" (after !),
@@ -166,6 +168,7 @@ class FakeMega:
         self.speed = 0.0
         self.moving = False
         self.homed = [False, False]
+        self.switches_off = False
         self.homing = None           # time HOME finishes, while homing
         self.lock = threading.Lock()
         self.alive = True
@@ -179,7 +182,8 @@ class FakeMega:
         c = self.cfg
         keys = ["theta_min", "theta_max", "r_min", "r_max", "theta_speed", "r_speed", "theta_accel", "r_accel",
                 "theta_start", "r_start", "theta_steps_per_deg", "r_steps_per_mm"]
-        return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 switches=2 theta_home=switch r_home=manual"
+        return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 " + (
+            "switches=off theta_home=manual" if self.switches_off else "switches=2 theta_home=switch") + " r_home=manual"
 
     def _position(self):
         t, r = self.pos
@@ -189,8 +193,9 @@ class FakeMega:
     def _status(self):
         state = "homing" if self.homing else "run" if (self.moving or self.moves) else "idle"
         homed = ",".join(n for n, h in zip(("theta", "r"), self.homed) if h) or "none"
-        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=none homed=%s" % (
-            state, self.pos[0], self.pos[1], len(self.moves), self.feed, self.speed * 100, homed)
+        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=%s homed=%s" % (
+            state, self.pos[0], self.pos[1], len(self.moves), self.feed, self.speed * 100,
+            "off" if self.switches_off else "none", homed)
 
     def write(self, data):
         with self.lock:
@@ -246,9 +251,33 @@ class FakeMega:
             self.cfg["theta_max"] = v
             self.out.put("# theta is now limited to 2.000 .. %.3f deg" % v)
             self.out.put("ok")
+        elif line in ("SWITCHES OFF", "SWITCHES ON"):
+            self.switches_off = line.endswith("OFF")
+            self.out.put("# switches: OFF (SWITCHES OFF), nothing stops theta at its ends" if self.switches_off else
+                         "# switches: theta_min released, theta_max released, r_min not fitted, r_max not fitted")
+            self.out.put("ok")
+        elif line == "SET_HOMED" or line.startswith("SET_HOMED "):
+            vals = dict((k, float(v)) for k, v in re.findall(r"([TR])\s*(-?[\d.]+)", line[9:]))
+            if not vals:
+                self.out.put("err SET_HOMED takes T <deg> and/or R <mm>")
+                return
+            lims = {"T": ("theta_min", "theta_max"), "R": ("r_min", "r_max")}
+            for k, v in vals.items():
+                if not self.cfg[lims[k][0]] - 0.01 <= v <= self.cfg[lims[k][1]] + 0.01:
+                    self.out.put("err %s out of range" % ("theta" if k == "T" else "r"))
+                    return
+            for k, v in sorted(vals.items()):
+                a = "TR".index(k)
+                self.pos[a] = v
+                self.homed[a] = True
+                self.out.put("# %s set as homed by hand (no switch used), now at %.3f %s" % (("theta", "r")[a], v, ("deg", "mm")[a]))
+            self.out.put("ok")
         elif line in ("HOME", "HOME_T", "HOME_R"):
             if self.moves or self.moving:
                 self.out.put("err busy, wait for done")
+                return
+            if self.switches_off and line != "HOME_R":
+                self.out.put("err switches are off: SWITCHES ON, or set theta by hand with SET_HOMED")
                 return
             self.home_axes = [a for a, n in ((1, "R"), (0, "T")) if line == "HOME" or line.endswith(n)]
             self.homing = time.time() + (2.0 if 0 in self.home_axes else 0.1)
@@ -570,6 +599,27 @@ class MegaLink:
         self.send("I")
         return self.config["theta_max"]
 
+    def set_homed(self, theta=None, r=None):
+        """SET_HOMED, the manual override: the arm was placed by hand at this
+        pose; the axes given are called homed there. Nothing moves."""
+        parts = []
+        if theta is not None:
+            parts.append("T %.3f" % theta)
+        if r is not None:
+            parts.append("R %.3f" % r)
+        if not parts:
+            raise LinkError("give theta and/or r")
+        reply = self.send("SET_HOMED " + " ".join(parts))
+        if reply != "ok":
+            raise LinkError(reply)
+
+    def set_switches(self, on):
+        """SWITCHES ON / OFF (OFF lasts until the Mega resets), then reads the config line."""
+        reply = self.send("SWITCHES ON" if on else "SWITCHES OFF")
+        if reply != "ok":
+            raise LinkError(reply)
+        self.send("I")
+
     def home(self, which="all"):
         """Homes both axes ("all") or one ("T", "R"). Returns when it is finished."""
         line = {"all": "HOME", "T": "HOME_T", "R": "HOME_R"}[which]
@@ -787,7 +837,7 @@ class PathRunner:
 # ---------- command line ----------
 
 def cmd_shell(link):
-    print("type commands (HOME, HOME_T, HOME_R, MEASURE_T, T 30 R 5 F 50, P, I, CLEAR); ? = status, ! = stop; empty line or Ctrl-D quits")
+    print("type commands (HOME, HOME_T, HOME_R, SET_HOMED T 10 R 0, SWITCHES OFF, MEASURE_T, T 30 R 5 F 50, P, I, CLEAR); ? = status, ! = stop; empty line or Ctrl-D quits")
     while True:
         try:
             line = input("> ").strip()
@@ -944,6 +994,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True, "theta_max": s.need_idle().set_theta_max(None if v is None else float(v))})
             elif self.path == "/api/home":
                 s.need_idle().home(str(body.get("axes", "all")))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/set_homed":
+                t, r = body.get("theta"), body.get("r")
+                s.need_idle().set_homed(None if t is None else float(t), None if r is None else float(r))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/switches":
+                s.need_idle().set_switches(bool(body.get("on")))
                 self._send(200, {"ok": True})
             elif self.path == "/api/goto":
                 link = s.need_idle()

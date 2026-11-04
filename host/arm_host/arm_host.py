@@ -8,6 +8,7 @@ Talks to the Mega over USB serial (115200 baud) with the j_mega protocol:
   "TMAX <deg>", "TMAX"      set the theta maximum by hand / back to the code's value
   "SET_HOMED T <deg> R <mm>" manual override: call the axes homed at this pose, nothing moves
   "SWITCHES OFF" / "ON"     ignore the limit switches until the next reset / use them again
+  "TUNE THETA_ACCEL 60"     change a speed limit (THETA_/R_ SPEED, ACCEL, START, JUMP), saved; "TUNE RESET"
   "P", "I", "CLEAR"         position, config line, clear an alarm
   "?" and "!"               one character, no newline: status line, stop now
 The Mega also sends "done" (queue empty and stopped), "stopped" (after !),
@@ -55,10 +56,14 @@ except ImportError:   # pragma: no cover
 # ======================= TUNE =======================
 # Used only until the Mega's "config" line arrives (j_mega sends it at
 # startup and on "I"), and by the fake Mega.
+# The speed limits TUNE can change while the Mega runs
+TUNE_KEYS = ["theta_speed", "r_speed", "theta_accel", "r_accel", "theta_start", "r_start", "theta_jump", "r_jump"]
+
 DEFAULT_CONFIG = {
     "theta_min": 2.0, "theta_max": 140.0, "r_min": 0.0, "r_max": 144.59,
-    "theta_speed": 40.0, "r_speed": 40.0, "theta_accel": 120.0, "r_accel": 150.0,
-    "theta_start": 5.0, "r_start": 2.0, "theta_steps_per_deg": 65.096, "r_steps_per_mm": 200.0,
+    "theta_speed": 30.0, "r_speed": 40.0, "theta_accel": 60.0, "r_accel": 150.0,
+    "theta_start": 3.0, "r_start": 2.0, "theta_jump": 4.0, "r_jump": 8.0,
+    "theta_steps_per_deg": 65.096, "r_steps_per_mm": 200.0,
     "queue": 31, "switches": 0,
 }
 
@@ -181,7 +186,7 @@ class FakeMega:
     def _config(self):
         c = self.cfg
         keys = ["theta_min", "theta_max", "r_min", "r_max", "theta_speed", "r_speed", "theta_accel", "r_accel",
-                "theta_start", "r_start", "theta_steps_per_deg", "r_steps_per_mm"]
+                "theta_start", "r_start", "theta_jump", "r_jump", "theta_steps_per_deg", "r_steps_per_mm"]
         return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 " + (
             "switches=off theta_home=manual" if self.switches_off else "switches=2 theta_home=switch") + " r_home=manual"
 
@@ -250,6 +255,16 @@ class FakeMega:
                 return
             self.cfg["theta_max"] = v
             self.out.put("# theta is now limited to 2.000 .. %.3f deg" % v)
+            self.out.put("ok")
+        elif line == "TUNE RESET":
+            self.cfg.update((k, DEFAULT_CONFIG[k]) for k in TUNE_KEYS)
+            self.out.put("ok")
+        elif line.startswith("TUNE "):
+            m = re.match(r"TUNE (THETA|R)_(SPEED|ACCEL|START|JUMP) (-?[\d.]+)$", line)
+            if not m or float(m.group(3)) <= 0:
+                self.out.put("err bad TUNE")
+                return
+            self.cfg["%s_%s" % (m.group(1).lower(), m.group(2).lower())] = float(m.group(3))
             self.out.put("ok")
         elif line in ("SWITCHES OFF", "SWITCHES ON"):
             self.switches_off = line.endswith("OFF")
@@ -618,6 +633,18 @@ class MegaLink:
         reply = self.send("SWITCHES ON" if on else "SWITCHES OFF")
         if reply != "ok":
             raise LinkError(reply)
+        self.send("I")
+
+    def tune(self, values=None):
+        """TUNE: sets speed limits ({"theta_accel": 60, ...}, saved on the
+        Mega), or with None goes back to the code's values. Then reads the
+        config line."""
+        lines = ["TUNE RESET"] if values is None else ["TUNE %s %.3f" % (k.upper(), float(v)) for k, v in values.items()]
+        for line in lines:
+            reply = self.send(line)
+            if reply != "ok":
+                self.send("I")
+                raise LinkError(reply)
         self.send("I")
 
     def home(self, which="all"):
@@ -998,6 +1025,14 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/set_homed":
                 t, r = body.get("theta"), body.get("r")
                 s.need_idle().set_homed(None if t is None else float(t), None if r is None else float(r))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/tune":
+                values = body.get("values")
+                if values is not None:
+                    bad = [k for k in values if k not in TUNE_KEYS]
+                    if bad:
+                        raise LinkError("unknown tuning value: " + ", ".join(bad))
+                s.need_idle().tune(values)
                 self._send(200, {"ok": True})
             elif self.path == "/api/switches":
                 s.need_idle().set_switches(bool(body.get("on")))

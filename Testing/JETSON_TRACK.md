@@ -48,6 +48,7 @@ Host to Mega, one line each, wait for `ok` or `err ...` before the next:
 | `MEASURE_T` | with theta homed, sweep right to the `theta_max` switch and save the point 2 deg short of it as the theta maximum (EEPROM) |
 | `TMAX <deg>` / `TMAX` | set the theta maximum by hand (saved) / go back to `TEMP_THETA_MAX_DEG` |
 | `SET_HOMED T <deg> R <mm>` | manual override: the arm was placed by hand at this pose; the axes named are homed there, nothing moves |
+| `TUNE THETA_ACCEL 60` / `TUNE RESET` | change a speed limit while running, saved in EEPROM: `THETA_` or `R_` with `SPEED`, `ACCEL`, `START` or `JUMP` (corner jump) / back to the code's values. The page's Tuning panel sends these |
 | `SWITCHES OFF` / `SWITCHES ON` | ignore the limit switches (unplugged) until the next reset / use them again. While off, `HOME` and `HOME_T` are refused |
 
 Single characters, handled at once (no newline needed): `?` status line, `!` stop now and empty the queue.
@@ -120,3 +121,7 @@ Next, on the real arm: flash `j_mega`, copy `host/arm_host` to the Jetson, place
 Sweep max on the real arm: `theta_max` trips at 153.880 deg, so the switches are 153.88 deg apart and the machine's center line is at 76.940 deg. The theta maximum is 151.88 deg (2 deg short of the switch), saved in the Mega's EEPROM and now also the code's default (`TEMP_THETA_MAX_DEG` in `j_mega`). r runs 0 to 144.59 mm from the center.
 
 Later the same day: moving left from the right end made the theta gears click and skip (r at 0, motor holding fine, left end fine), and the arm fell onto `theta_max`. 140 deg is the highest angle that lifts reliably, so the theta maximum is 140 (`TMAX 140` on the Mega, and the code's default) until the gear mesh and motor mount are checked. If a new Sweep max reports more than 140, set 140 again in the θ max box.
+
+## Theta stalls on quick moves (2026-11-04)
+
+With many close points where theta has to go back and forth quickly, the theta motor stalled and the arm fell. Vref was theta 0.8 V, r 1.2 V (on R100 sense resistors that is about 1.0 A and 1.5 A; the motors are rated 1.5 A). The theta defaults were lowered from 40 deg/s, 120 deg/s^2, start 5, corner jump 10 to 30, 60, 3 and 4, and every speed limit can now be changed from the page (Tuning) without flashing. Raising the theta current (Vref about 1.0 to 1.1 V on R100, with a heatsink) gives the motor more torque.

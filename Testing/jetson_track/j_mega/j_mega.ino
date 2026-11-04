@@ -20,6 +20,10 @@
      SET_HOMED T <deg> R <mm> manual override: the arm is placed by hand at
                               this pose, call that axis homed without moving
                               (either part can be left out); no switch used
+     TUNE THETA_ACCEL 60      change a speed limit while running (saved in
+                              EEPROM): THETA_ or R_ with SPEED (top speed),
+                              ACCEL, START (speed from standing) or JUMP
+                              (corner jump); TUNE RESET = the code's values
      SWITCHES OFF, SWITCHES ON  ignore the limit switches (when they are
                               unplugged) / use them again; OFF lasts until
                               the next reset. While OFF, HOME and HOME_T are
@@ -123,16 +127,21 @@
 #define THETA_STEPS_PER_DEG_MEASURED 0.0f
 #define R_STEPS_PER_MM_MEASURED      0.0f
 
+// Speeds and accelerations below are the code's defaults: TUNE changes them
+// while the Mega runs (saved in EEPROM), TUNE RESET goes back to these.
+// theta was lowered 2026-11-04 (from 40, 120, 5, 10): it stalled and dropped
+// the arm on quick back-and-forth moves between close points.
+
 // Top speeds (100% feed). A move goes as fast as the slower axis allows.
-#define THETA_SPEED_DEG_S 40.0f    // 2604 steps/s
+#define THETA_SPEED_DEG_S 30.0f    // 1953 steps/s
 #define R_SPEED_MM_S      40.0f    // 8000 steps/s at 1/8 (2026-10-28)
 
 // Acceleration per axis
-#define THETA_ACCEL_DEG_S2 120.0f   // 7811 steps/s^2
+#define THETA_ACCEL_DEG_S2 60.0f    // 3906 steps/s^2
 #define R_ACCEL_MM_S2      150.0f   // 30000 steps/s^2 at 1/8; lower it if r loses steps when speeding up
 
 // Start speed per axis: the speed an axis may jump to from standing still.
-#define THETA_START_DEG_S  5.0f     // 326 steps/s
+#define THETA_START_DEG_S  3.0f     // 195 steps/s
 #define R_START_MM_S       2.0f     // 400 steps/s at 1/8
 
 // Corner jump per axis: the largest sudden speed change allowed where two
@@ -140,7 +149,7 @@
 // start speed). It decides how much the planner slows down at each point:
 // bigger = smoother and faster through curves made of many short moves,
 // too big = lost steps at sharp corners.
-#define THETA_CORNER_JUMP_DEG_S 10.0f   // 651 steps/s
+#define THETA_CORNER_JUMP_DEG_S 4.0f    // 260 steps/s
 #define R_CORNER_JUMP_MM_S      8.0f    // 1600 steps/s at 1/8
 
 // Step counts start at 0 here at power-up; nothing moves until the axis is
@@ -226,10 +235,15 @@ const int dirPin[2]  = { THETA_DIR_PIN, R_DIR_PIN };
 const int stepPin[2] = { THETA_STEP_PIN, R_STEP_PIN };
 const bool dirInvert[2] = { THETA_DIR_INVERT, R_DIR_INVERT };
 const float stepsPerUnit[2] = { THETA_STEPS_PER_DEG, R_STEPS_PER_MM };
-const float speedUnits[2] = { THETA_SPEED_DEG_S, R_SPEED_MM_S };
-const float accelUnits[2] = { THETA_ACCEL_DEG_S2, R_ACCEL_MM_S2 };
-const float startUnits[2] = { THETA_START_DEG_S, R_START_MM_S };
-const float cornerJumpUnits[2] = { THETA_CORNER_JUMP_DEG_S, R_CORNER_JUMP_MM_S };
+// The tuning in use, per axis (TUNE changes it, see setTune)
+float speedUnits[2] = { THETA_SPEED_DEG_S, R_SPEED_MM_S };
+float accelUnits[2] = { THETA_ACCEL_DEG_S2, R_ACCEL_MM_S2 };
+float startUnits[2] = { THETA_START_DEG_S, R_START_MM_S };
+float cornerJumpUnits[2] = { THETA_CORNER_JUMP_DEG_S, R_CORNER_JUMP_MM_S };
+float *const tuneValue[4] = { speedUnits, accelUnits, startUnits, cornerJumpUnits };
+const char *const tuneName[4] = { "speed", "accel", "start", "jump" };
+const float tuneDefault[4][2] = { { THETA_SPEED_DEG_S, R_SPEED_MM_S }, { THETA_ACCEL_DEG_S2, R_ACCEL_MM_S2 },
+                                  { THETA_START_DEG_S, R_START_MM_S }, { THETA_CORNER_JUMP_DEG_S, R_CORNER_JUMP_MM_S } };
 const int microsteps[2] = { THETA_MICROSTEPS, R_MICROSTEPS };
 const int msPin[2][3] = { { THETA_MS1_PIN, THETA_MS2_PIN, THETA_MS3_PIN },
                           { R_MS1_PIN, R_MS2_PIN, R_MS3_PIN } };
@@ -310,6 +324,8 @@ float measuredTrip = 0;               // theta where theta_max tripped
 float thetaMaxLimit = TEMP_THETA_MAX_DEG;   // the theta soft maximum in use (MEASURE_T sets it)
 const int EEPROM_THETA_MAX = 0;       // where MEASURE_T saves it
 const uint16_t EEPROM_MAGIC = 0x5A31;
+const int EEPROM_TUNE = 8;            // where TUNE saves the 8 tuning values
+const uint16_t EEPROM_TUNE_MAGIC = 0x5A32;
 const float homePos[2] = { THETA_HOME_DEG, R_HOME_MM };
 char line[LINE_LEN];
 int lineLen = 0;
@@ -709,18 +725,16 @@ void printConfig() {
   Serial.print(TEMP_R_MIN_MM, 3);
   Serial.print(" r_max=");
   Serial.print(TEMP_R_MAX_MM, 3);
-  Serial.print(" theta_speed=");
-  Serial.print(THETA_SPEED_DEG_S, 3);
-  Serial.print(" r_speed=");
-  Serial.print(R_SPEED_MM_S, 3);
-  Serial.print(" theta_accel=");
-  Serial.print(THETA_ACCEL_DEG_S2, 3);
-  Serial.print(" r_accel=");
-  Serial.print(R_ACCEL_MM_S2, 3);
-  Serial.print(" theta_start=");
-  Serial.print(THETA_START_DEG_S, 3);
-  Serial.print(" r_start=");
-  Serial.print(R_START_MM_S, 3);
+  for (int k = 0; k < 4; k++) {
+    for (int a = 0; a < 2; a++) {
+      Serial.print(" ");
+      Serial.print(axisName[a]);
+      Serial.print("_");
+      Serial.print(tuneName[k]);
+      Serial.print("=");
+      Serial.print(tuneValue[k][a], 3);
+    }
+  }
   Serial.print(" theta_steps_per_deg=");
   Serial.print(THETA_STEPS_PER_DEG, 3);
   Serial.print(" r_steps_per_mm=");
@@ -965,6 +979,90 @@ void setThetaMax(const char *arg) {
 }
 
 // The theta maximum saved by the last MEASURE_T, if there is one
+// The speed limit of an axis from the step generator (half the tick rate)
+float maxSpeedUnits(int a) { return 0.45f * STEP_TICK_HZ / stepsPerUnit[a]; }
+
+static bool tuneValid(int k, int a, float v) {
+  if (!isfinite(v) || v <= 0) return false;
+  if (k == 0) return v <= maxSpeedUnits(a);
+  if (k == 1) return v <= 10000;
+  return v <= speedUnits[a];   // start and corner jump: no more than the top speed
+}
+
+void saveTune() {
+  EEPROM.put(EEPROM_TUNE, EEPROM_TUNE_MAGIC);
+  for (int k = 0; k < 4; k++)
+    for (int a = 0; a < 2; a++) EEPROM.put(EEPROM_TUNE + 2 + 4 * (k * 2 + a), tuneValue[k][a]);
+}
+
+// The tuning saved by TUNE, if there is one and all of it makes sense
+void loadTune() {
+  uint16_t magic;
+  EEPROM.get(EEPROM_TUNE, magic);
+  if (magic != EEPROM_TUNE_MAGIC) return;
+  float v[4][2];
+  for (int k = 0; k < 4; k++)
+    for (int a = 0; a < 2; a++) EEPROM.get(EEPROM_TUNE + 2 + 4 * (k * 2 + a), v[k][a]);
+  for (int a = 0; a < 2; a++) {
+    if (!(isfinite(v[0][a]) && v[0][a] > 0 && v[0][a] <= maxSpeedUnits(a))) return;
+    for (int k = 1; k < 4; k++)
+      if (!(isfinite(v[k][a]) && v[k][a] > 0 && v[k][a] <= (k == 1 ? 10000 : v[0][a]))) return;
+  }
+  for (int k = 0; k < 4; k++)
+    for (int a = 0; a < 2; a++) tuneValue[k][a] = v[k][a];
+}
+
+// TUNE <axis>_<name> <value>, e.g. TUNE THETA_ACCEL 60 (saved). TUNE RESET
+// goes back to the code's values.
+void setTune(char *p) {
+  while (*p == ' ') p++;
+  if (strcmp(p, "RESET") == 0) {
+    for (int k = 0; k < 4; k++)
+      for (int a = 0; a < 2; a++) tuneValue[k][a] = tuneDefault[k][a];
+    EEPROM.put(EEPROM_TUNE, (uint16_t)0);
+    Serial.println("# tuning back to the code's values");
+    Serial.println("ok");
+    return;
+  }
+  int a = strncmp(p, "THETA_", 6) == 0 ? AXIS_THETA : strncmp(p, "R_", 2) == 0 ? AXIS_R : -1;
+  if (a < 0) { Serial.println("err TUNE THETA_|R_ SPEED|ACCEL|START|JUMP <value>, or TUNE RESET"); return; }
+  p += a == AXIS_THETA ? 6 : 2;
+  int k = -1;
+  const char *const upper[4] = { "SPEED", "ACCEL", "START", "JUMP" };
+  for (int i = 0; i < 4; i++) {
+    size_t n = strlen(upper[i]);
+    if (strncmp(p, upper[i], n) == 0 && p[n] == ' ') { k = i; p += n; break; }
+  }
+  if (k < 0) { Serial.println("err TUNE THETA_|R_ SPEED|ACCEL|START|JUMP <value>, or TUNE RESET"); return; }
+  char *end;
+  float v = strtod(p, &end);
+  if (end == p || *end != '\0') { Serial.println("err bad number"); return; }
+  if (!tuneValid(k, a, v)) {
+    Serial.print("err ");
+    Serial.print(axisName[a]);
+    Serial.print("_");
+    Serial.print(tuneName[k]);
+    Serial.print(k == 0 ? " must be above 0 and at most " : k == 1 ? " must be above 0 and at most 10000" : " must be above 0 and at most the top speed");
+    if (k == 0) Serial.print(maxSpeedUnits(a), 1);
+    Serial.println();
+    return;
+  }
+  tuneValue[k][a] = v;
+  if (k == 0) {   // a lower top speed pulls start and jump down with it
+    if (startUnits[a] > v) startUnits[a] = v;
+    if (cornerJumpUnits[a] > v) cornerJumpUnits[a] = v;
+  }
+  saveTune();
+  Serial.print("# ");
+  Serial.print(axisName[a]);
+  Serial.print("_");
+  Serial.print(tuneName[k]);
+  Serial.print(" is now ");
+  Serial.print(v, 3);
+  Serial.println(" (saved; send I for the config line)");
+  Serial.println("ok");
+}
+
 void loadThetaMax() {
   uint16_t magic;
   float v;
@@ -1114,6 +1212,11 @@ void processCommand(char *command) {
     setThetaMax(command + 4);
     return;
   }
+  if (strncmp(command, "TUNE", 4) == 0 && (command[4] == ' ' || command[4] == '\0')) {
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    setTune(command + 4);
+    return;
+  }
   if (strcmp(command, "CLEAR") == 0) {
     alarmOn = false;
     noInterrupts();
@@ -1243,6 +1346,7 @@ void setup() {
   for (int axis = 0; axis < 2; axis++) initAxis(axis);
   for (int sw = 0; sw < 4; sw++) initLimit(sw);
   loadThetaMax();
+  loadTune();
 
   // Timer1 in CTC mode, no prescaler, interrupt every 1/STEP_TICK_HZ seconds
   noInterrupts();

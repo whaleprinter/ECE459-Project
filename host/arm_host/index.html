@@ -56,6 +56,9 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
 .jog { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; align-items: center; }
 .jog span { color: var(--muted); font-size: 12px; }
 .jog button { padding: 4px 0; }
+.tune { display: grid; grid-template-columns: auto repeat(4, minmax(0, 1fr)); gap: 4px; align-items: center; }
+.tune span { color: var(--muted); font-size: 12px; }
+.tune input { width: 100%; min-width: 0; box-sizing: border-box; }
 .warnline { color: var(--warn); font-size: 12px; }
 </style>
 </head>
@@ -173,6 +176,20 @@ h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppe
       <div class="row">
         <input id="cmd" placeholder="T 30 R 5 F 50, P, I" style="flex:1; min-width:0">
         <button id="send">Send</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Tuning</h2>
+      <div class="tune">
+        <span></span><span>top speed</span><span>accel</span><span>start</span><span>corner jump</span>
+        <span>θ °/s</span><input type="number" data-tune="theta_speed" step="1"><input type="number" data-tune="theta_accel" step="5"><input type="number" data-tune="theta_start" step="0.5"><input type="number" data-tune="theta_jump" step="0.5">
+        <span>r mm/s</span><input type="number" data-tune="r_speed" step="1"><input type="number" data-tune="r_accel" step="5"><input type="number" data-tune="r_start" step="0.5"><input type="number" data-tune="r_jump" step="0.5">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="tuneSave" title="TUNE: send the changed values to the Mega (saved there, kept after a reset)">Save</button>
+        <button id="tuneReset" title="TUNE RESET: back to the values in the code">Code values</button>
+        <span class="hint">accel in °/s² and mm/s². Start = speed from standing; corner jump = sudden speed change allowed where moves meet. Lower θ accel and corner jump if θ stalls.</span>
       </div>
     </section>
 
@@ -513,6 +530,22 @@ $("measure").onclick = () => {
   });
 };
 let tmaxEdited = false;
+const tuneInputs = [...document.querySelectorAll("[data-tune]")];
+tuneInputs.forEach(i => i.oninput = () => { i.dataset.edited = "1"; });
+$("tuneSave").onclick = () => {
+  const values = {};
+  for (const i of tuneInputs) if (i.dataset.edited) {
+    const v = parseFloat(i.value);
+    if (!(v > 0)) return notice(`${i.dataset.tune.replace("_", " ")} must be above 0`);
+    values[i.dataset.tune] = v;
+  }
+  if (!Object.keys(values).length) return notice("change a tuning value first");
+  act(async () => {
+    try { await api("/api/tune", { values }); notice("tuning saved: " + Object.entries(values).map(([k, v]) => `${k} ${v}`).join(", ")); }
+    finally { tuneInputs.forEach(i => delete i.dataset.edited); }
+  });
+};
+$("tuneReset").onclick = () => act(async () => { await api("/api/tune", {}); tuneInputs.forEach(i => delete i.dataset.edited); notice("tuning back to the code's values"); });
 
 // Two clicks to do something risky: the first arms the button for 4 s, the
 // second does it. needsConfirm() false = one click is enough.
@@ -592,6 +625,7 @@ function render() {
   $("mLimits").textContent = connected ? (switchesOff() ? "OFF (ignored until reset)" : st.limits === "off" ? "not fitted" : (st.limits || "-")) : "-";
   $("mEvent").textContent = m ? (m.last_event || "-") : "-";
   if (!tmaxEdited && document.activeElement !== $("tmax")) $("tmax").value = cfg ? cfg.theta_max : "";
+  for (const i of tuneInputs) if (!i.dataset.edited && document.activeElement !== i) i.value = cfg && cfg[i.dataset.tune] !== undefined ? cfg[i.dataset.tune] : "";
   if (!ovEdited && ![$("ovT"), $("ovR")].includes(document.activeElement)) {
     $("ovT").value = typeof st.theta === "number" && st.homed && st.homed.includes("theta") ? st.theta.toFixed(2) : (cfg ? cfg.theta_min : "");
     $("ovR").value = typeof st.r === "number" && st.homed && st.homed.includes("r") ? st.r.toFixed(2) : 0;
@@ -641,7 +675,7 @@ function render() {
   $("stop").disabled = !connected;
   $("disconnect").disabled = !connected || busy;
   const homing = st.state === "homing";
-  for (const id of ["send", "goto", "home", "clearAlarm", "homeAll", "homeT", "homeR", "measure", "setTmax", "resetTmax", "setHomed", "switches"]) $(id).disabled = !connected || busy || homing;
+  for (const id of ["send", "goto", "home", "clearAlarm", "homeAll", "homeT", "homeR", "measure", "setTmax", "resetTmax", "setHomed", "switches", "tuneSave", "tuneReset"]) $(id).disabled = !connected || busy || homing;
   document.querySelectorAll("[data-jog]").forEach(b => b.disabled = !connected || busy);
   // the connected port is always listed, and selected
   const ports = s.ports.slice();

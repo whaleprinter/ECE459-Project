@@ -6,7 +6,8 @@
   python3 bookcam.py calibrate book [--width-mm W] [--single]
                                                 book open in the cradle
   python3 bookcam.py detect [--image f.jpg]     book corners, gutter (JSON) + out/detect.jpg
-  python3 bookcam.py read [--image f.jpg]       page numbers of the spread (JSON)
+  python3 bookcam.py read [--image f.jpg] [--expected LEFT]
+                                                page numbers of the spread (JSON)
   python3 bookcam.py session start [NAME] [--first N --last N]
   python3 bookcam.py session turn [--sheets 1] [--image f.jpg]
   python3 bookcam.py session status | finish [--ocr]
@@ -160,18 +161,30 @@ def tune_camera(cam, calib, full=False, apply=True, note=None, lock=None, log=pr
             "checks": ["%-4s %s: %s" % (c["status"].upper(), c["check"], c["value"]) for c in rep["checks"]]}
 
 
-def read_now(img, calib):
+def read_now(img, calib, expected=None):
+    """expected: the left page you think is showing. Without one this is a cold
+    read: at ~7 px numbers that gives a short list, not a sure answer."""
     det = book.detect(img, calib)
     if not det["ok"]:
-        return {"book": det}
+        return {"result": "no book: " + det["reason"]}
     _, pages = book.crop_pages(img, det)
     sides = ("left", "right") if len(pages) == 2 else ("single",)
     t = time.time()
     import digits
-    r = pagenum.read_spread(pages, sides, knn=digits.DigitKNN(calib.get("_dir", ".")))
+    r = pagenum.read_spread(pages, sides, expected_left=expected, knn=digits.DigitKNN(calib.get("_dir", ".")),
+                            cold=expected is None)
     r.pop("_glyphs", None)
-    r["seconds"] = round(time.time() - t, 2)
-    return {"book": det, "reading": r}
+    guesses = [g["left"] for g in r.get("guesses", [])]
+    if r.get("left") is not None:
+        text = "pages %s / %s (%s / %s)" % (r["left"], r["right"], r["left_src"], r["right_src"])
+    elif guesses:
+        text = "not sure: left page may be " + ", ".join(str(g) for g in guesses)
+    else:
+        text = "no page number found"
+    if expected is None and (r.get("left_src"), r.get("right_src")) != ("read", "read"):
+        text += ". Give the expected left page for a sure answer."
+    return {"result": text, "expected": expected, "guesses": r.get("guesses"), "seconds": round(time.time() - t, 2),
+            "reading": {k: v for k, v in r.items() if k != "guesses"}}
 
 
 # ---------------------------------------------------------------- web page
@@ -192,11 +205,12 @@ h3{margin:4px 0 8px}
 <select id="fl"><option value="auto">orientation: auto</option><option value="up">upright</option><option value="down">upside down</option></select>
 spread width mm <input id="wmm">
 <h3>Session</h3>
-name <input id="nm" style="width:120px"> first p. <input id="fp"> last p. <input id="lp"><br>
+name <input id="nm" style="width:120px"> starting p. <input id="fp"> last p. <input id="lp"><br>
 <button onclick="act('session_start',{name:val('nm')||null,first:+val('fp')||null,last:+val('lp')||null})">Start</button>
 <button onclick="act('session_turn',{sheets:+val('sh')})">Capture turn</button> sheets <input id="sh" value="1">
 <button onclick="act('session_finish')">Finish</button>
-<h3>Check</h3><button onclick="act('read')">Read page numbers</button>
+<h3>Check</h3><button onclick="act('read',{expected:+val('xp')||null})">Read page numbers</button>
+expected left p. <input id="xp">
 <h3>Setup check</h3>
 <button onclick="act('tune',{full:document.getElementById('tf').checked,apply:document.getElementById('ta').checked,note:val('tn')||null})">Run test exposures</button>
 <a href="/tune" target="_blank">last report</a><br>
@@ -207,7 +221,7 @@ note <input id="tn" style="width:220px" placeholder="e.g. black felt, lamp left"
 <pre id="out">%s</pre></div></div>
 <script>
 function val(i){return document.getElementById(i).value}
-function act(a,b){document.getElementById('out').textContent=a+(a=='tune'?' ... (about a minute; the view pauses)':' ...');
+function act(a,b){document.getElementById('out').textContent=a+(a=='tune'?' ... (about a minute; the view pauses)':a=='read'&&!(b&&b.expected)?' ... (up to a minute with no expected page)':' ...');
  fetch('/api/'+a,{method:'POST',body:JSON.stringify(b||{})}).then(r=>r.json()).then(j=>{
  document.getElementById('out').textContent=JSON.stringify(j,null,1);
  if(a=='tune'&&j.report)window.open(j.report,'_blank')})}
@@ -234,14 +248,13 @@ def serve(args):
     threading.Thread(target=grab, daemon=True).start()
 
     def still():
-        n0 = latest["n"]
-        while latest["n"] < n0 + 3:
-            time.sleep(0.02)
-        a = latest["frame"].astype(np.float32)
-        n1 = latest["n"]
-        while latest["n"] < n1 + 1:
-            time.sleep(0.02)
-        return ((a + latest["frame"]) / 2).astype(np.uint8)
+        n = latest["n"] + 3  # skip what was already in flight
+        total, count = 0.0, 0
+        while count < 6:     # averaging cuts the noise on tiny page numbers
+            while latest["n"] < n:
+                time.sleep(0.02)
+            total, count, n = total + latest["frame"].astype(np.float32), count + 1, latest["n"] + 1
+        return (total / count).astype(np.uint8)
 
     def session():
         if state["session"] is None:
@@ -261,7 +274,9 @@ def serve(args):
             return calibrate_book(still(), calib, body.get("width_mm"), cam_settings=settings,
                                   flip=body.get("flip"))
         if name == "read":
-            return read_now(still(), calib)
+            s = session()
+            expected = body.get("expected") or (s.tracker.s["last"] if s else None)
+            return read_now(still(), calib, expected)
         if name == "tune":
             return tune_camera(cam, calib, full=bool(body.get("full")), apply=body.get("apply", True) is not False,
                                note=body.get("note"), lock=lock)
@@ -441,6 +456,8 @@ def main():
     for name in ("detect", "read"):
         p = sub.add_parser(name)
         p.add_argument("--image")
+        if name == "read":
+            p.add_argument("--expected", type=int, help="the left page you think is showing")
     p = sub.add_parser("session")
     p.add_argument("action", choices=["start", "turn", "status", "finish"])
     p.add_argument("name", nargs="?")
@@ -499,7 +516,7 @@ def main():
             cv2.imwrite(os.path.join(OUT, "spread.jpg"), spread)
         _print(det)
     elif args.cmd == "read":
-        _print(read_now(_frame(args), _calib()))
+        _print(read_now(_frame(args), _calib(), args.expected))
     elif args.cmd == "session":
         if args.action == "start":
             _print(_current_session(args).status())

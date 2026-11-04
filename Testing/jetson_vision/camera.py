@@ -112,7 +112,7 @@ class Camera:
             raise RuntimeError("camera read failed")
         return img
 
-    def still(self, average=2):
+    def still(self, average=6):
         """A fresh frame taken after this call: drops the buffered frames first,
         then averages `average` frames to cut sensor noise."""
         for _ in range(3):

@@ -28,10 +28,18 @@ import tempfile
 import cv2
 import numpy as np
 
+import wholenum
+
 TESSERACT = os.environ.get("TESSERACT", "tesseract")
 TARGET_CHAR_PX = 40  # Tesseract's LSTM misreads digits much smaller than this
 MIN_SCORE = 0.45
 SCALE_VOTES = (1.0, 1.4, 1.9)
+MATCH_SHEETS = (0, 1, 2, 3, 4, -1, -2, -3)  # spreads tried around the expected one
+MATCH_MIN = 1.0      # pair correlation (of 2) below this is not a page number
+MATCH_MARGIN = 0.04  # lead over the next spread needed to accept the match
+MATCH_SURE = 0.08    # lead that counts as a strong reading
+MATCH_EXPECT = 0.05  # head start of the expected spread
+COLD_KEEP = 20       # a cold reading must be among this many best-matching spreads
 
 
 # ---------------------------------------------------------------- tesseract
@@ -210,11 +218,68 @@ def _score(slot, conf, quality, iso, value, prior):
     return round(score, 3), key
 
 
+def _spots(slots, groups):
+    """The short lines that could be a page number, prepared for whole-number
+    matching: {"top-outer": {0: [left page crops], 1: [right page crops]}, ...}."""
+    spots, seen = {}, set()
+    for sl in slots:
+        gi = sl["group"]
+        if gi in seen or groups[gi] is None:
+            continue
+        seen.add(gi)
+        _, _, bw, bh = sl["box"]
+        ch = sl["ch"]
+        if not 0.85 * ch <= bh <= 2.2 * ch or bw > 5 * ch or bw < 0.4 * bh:
+            continue
+        prep = wholenum.prepare(groups[gi]["crop"])
+        if prep is not None:
+            key = "%s-%s" % (sl["zone"], sl["hpos"])
+            spots.setdefault(key, {}).setdefault(sl["page"], []).append(prep)
+    return spots
+
+
+def _match(result, spots, expected_left, cold):
+    """Whole-number matching, when the readers did not get a clean pair.
+    With an expected page it decides among the spreads around it. Without one
+    (cold) it can only give a short list: `guesses`, and a reading it doesn't
+    support is dropped rather than reported."""
+    # A clean pair: both read, at the same place on the page. Without that a
+    # "pair" can be two equation numbers, (10.144) on one page and (11...) on the other.
+    pair = result.get("left_src") == "read" and result.get("right_src") == "read" \
+        and result.get("left_key") == result.get("right_key")
+    if expected_left is not None:
+        lefts = [expected_left + 2 * j for j in MATCH_SHEETS if expected_left + 2 * j > 0]
+        if pair and result["left"] in lefts:
+            return result
+        ranked = wholenum.rank_pairs(spots, lefts)
+        # the expected spread is the likeliest: a near-tie stays with it
+        ranked = sorted(((L, round(s + (MATCH_EXPECT if L == expected_left else 0), 3), k) for L, s, k in ranked),
+                        key=lambda r: -r[1])
+        result["guesses"] = [{"left": L, "score": s} for L, s, _ in ranked[:3]]
+        if not pair and result.get("left") not in lefts:
+            result.update(left=None, right=None, left_src=None, right_src=None, strong=False)
+        if not ranked or ranked[0][1] < MATCH_MIN:
+            return result
+        L, sc, place = ranked[0]
+        margin = sc - ranked[1][1] if len(ranked) > 1 else 1.0
+        result["match_margin"] = round(margin, 3)
+        if margin >= MATCH_MARGIN:
+            result.update(left=L, right=L + 1, left_src="matched", right_src="matched", style="D",
+                          strong=margin >= MATCH_SURE, confidence=sc, left_key=place, right_key=place)
+    elif cold and not pair:
+        ranked = wholenum.rank_all(spots, range(2, 998, 2))
+        result["guesses"] = [{"left": L, "score": s} for L, s, _ in ranked[:5]]
+        if result.get("left") not in [r[0] for r in ranked[:COLD_KEEP]]:
+            result.update(left=None, right=None, left_src=None, right_src=None, strong=False)
+    return result
+
+
 def read_spread(pages, sides=("left", "right"), prior=None, expected_left=None, psm=4,
-                debug=False, knn=None):
+                debug=False, knn=None, cold=False):
     """pages: rectified page crops (BGR). Returns a dict with left/right numbers,
-    their source (read / inferred), confidence and the candidates seen.
-    knn: a digits.DigitKNN, read alongside Tesseract on short lines."""
+    their source (read / matched / inferred), confidence and the candidates seen.
+    knn: a digits.DigitKNN, read alongside Tesseract on short lines.
+    cold: no idea where we are: also list the likeliest spreads (slow, ~10 s)."""
     prior = prior or {}
     canvas_parts, slots, groups = [], [], []
     flats = []
@@ -362,7 +427,10 @@ def read_spread(pages, sides=("left", "right"), prior=None, expected_left=None, 
     result["candidates"] = sorted(merged.values(), key=lambda c: -c["score"])
     if debug:
         result["_canvas"] = canvas
-    return _finish(result, sides, expected_left)
+    result = _finish(result, sides, expected_left)
+    if len(sides) == 2 and (expected_left is not None or cold):
+        result = _match(result, _spots(slots, groups), expected_left, cold)
+    return result
 
 
 def _finish(result, sides, expected_left):
@@ -492,6 +560,11 @@ class PageTracker:
     def expected_left(self, sheets):
         return None if self.s["last"] is None else self.s["last"] + 2 * sheets
 
+    def start_at(self, left):
+        """The operator says where the session starts. Readings confirm it, and
+        a strong reading can still correct it."""
+        self.s.update(last=left, start=left, last_src="tentative")
+
     def _anchor(self, left, strong, ev, kind):
         s = self.s
         s["last"], s["last_src"] = left, "read" if strong else "tentative"
@@ -528,7 +601,7 @@ class PageTracker:
             sheets = (left - s["last"]) / 2.0
             ev["sheets"] = sheets
             if left == expect:
-                ev["kind"] = "ok" if expected_sheets else "same"
+                ev["kind"] = "start" if first else "ok" if expected_sheets else "same"
                 s["last"] = left
                 if strong or s["last_src"] != "tentative":
                     s["last_src"] = "read"

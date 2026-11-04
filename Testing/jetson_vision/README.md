@@ -23,6 +23,7 @@ Finds the open book, reads its page numbers wherever they are printed, tracks ho
 | `book.py` | rough spread outline, corners, rectified crops, calibration, optional pixel-to-mm homography |
 | `pages.py` | each page on its own: gutter line, top page edges (not the page stack), page-width check |
 | `pagenum.py` | page-number candidates, one batched Tesseract call per spread, joint left/right decoding, orientation, `PageTracker` |
+| `wholenum.py` | whole-number matching for tiny numbers: renders candidates and correlates them with the crop, scored as left/right pairs |
 | `digits.py` | small digit reader (HOG + kNN) for numbers too small for Tesseract; learns the book's own digits |
 | `pdfout.py` | append-only session PDF (incremental updates, page labels, footers) |
 | `session.py` | capture, detect, crop, read, track, append to the PDF, log |
@@ -107,7 +108,7 @@ python3 bookcam.py session turn --sheets 1
 python3 bookcam.py session finish
 ```
 
-The first `session start` command names the session; `--first`/`--last` (optional) give the fraction read. The first `turn` is the starting spread. Every later `turn` is called after the arm turns and the page settles. `session finish --ocr` also writes a searchable `session_ocr.pdf`; it takes a few seconds per page.
+The first `session start` command names the session. **`--first` (the "starting p." box) is the page showing at the start, and it anchors the session**: with numbers this small the first reading alone is not reliable. `--first`/`--last` also give the fraction read. A wrong starting page is corrected only by a strong reading, which may not come. The first `turn` is the starting spread. Every later `turn` is called after the arm turns and the page settles. `session finish --ocr` also writes a searchable `session_ocr.pdf`; it takes a few seconds per page.
 
 From the arm host (Python):
 
@@ -146,6 +147,10 @@ Other commands: `snap`, `detect [--image f.jpg]`, `read [--image f.jpg]`. Any co
 4. The digit reader reads the same short lines. Italic numbers are sheared upright first (slant from the ink's moments). Glyphs close to known digits (distance ≤ 6) can name a number; looser matches (≤ 9) are only tested against the expected number ("is this 48?"), which rescues blurry numbers, and are learned once the page sequence confirms them.
 5. The spread is decoded jointly: right = left + 1, left even and right odd, the token alone or at the end of its line, in the zone where this book's numbers were found before, and near the expected page.
 
+**Numbers too small to read (~7 px).** Blur fuses the digits of "185", so a reader that cuts a number into digits goes wrong at the cut. `wholenum.py` never cuts: it renders a candidate number in book-like fonts at the ink's size and blur and correlates the whole picture, scoring left L and right L+1 together, at the same place on both pages.
+- *With an expected page* (a session, or the "expected left p." box): unless the readers got a clean pair (both read, same place, near the expected page), it decides among expected −3 to +4 sheets. The expected spread gets a small head start, and a winner needs a lead of 0.04 (0.08 counts as strong).
+- *Cold* (no expected page): only a short list of guesses, ~30 s. Measured on real frames the truth is often not even in the top 5, so a cold reading the matcher doesn't support is dropped rather than reported. **Give a starting page.**
+
 **Tracking.**
 - `PageTracker` turns each spread into an event, the left page now, and pages/sheets from the start.
 - Anything other than the expected turn needs a strong reading: both pages read and consecutive, or one page read on several scales at high confidence. A weak contradicting reading is logged as `suspect` and the expected number is kept.
@@ -179,6 +184,18 @@ Hardcover physics text, pp. 216/217, window daylight from one side, C260 at 1280
 - Outline: both pages fitted, crops hold only the top page (left edge found, right edge from the left page's width).
 - Numbers: italic, ~7 px tall. "216" read by Tesseract (2 scales) and confirmed by the digit reader (P = 0.80 vs ≤ 0.42 for neighbours); "217" is not readable and is inferred.
 - Saved test frames on the Jetson: `~/vision/out/real0.jpg`, `real1.jpg`, `wb10000_e250.jpg` (locked exposure), `real2_cut_top.jpg` (book partly out of frame; correctly rejected).
+
+## Page-number results on real frames (2026-11-04)
+
+Numbers ~7 px tall, italic. 5 frames of 3 spreads (184, 214, 216), JPEG and lossless:
+- Told the right page: read correctly on 5/5.
+- Told a page 1 to 3 sheets off: mostly finds the true page, which is how an over-turn shows up. Misses: a stray "10" not corrected at 3 sheets off (now dropped), and a JPEG frame of 216 that agreed with a wrong expected 214.
+- Cold: 184 came out as "144, 134, 154, 184, 174". Not usable alone.
+- Session started at the wrong page (180 on a 184 spread): not corrected.
+
+The 1280x960 mode is real detail, not an upscale of 640x480 (checked by comparing the two). Stills average 6 frames.
+
+Locked settings belong to the light they were tuned under. If the lamp goes off or daylight changes, frames go dark or tinted and detection fails: run the setup check again.
 
 ## Limits and next steps
 

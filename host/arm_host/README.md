@@ -9,6 +9,19 @@ Drives the `j_mega` sketch (`Testing/jetson_track/j_mega`) over USB serial. Pyth
 - Copy this folder to the Jetson from the Mac (repo root):
   `scp -r host/arm_host lalitha@192.168.55.1:~/arm/`
 
+## Flashing the Mega from the Jetson
+
+The Mega can stay plugged into the Jetson. avrdude (the Arduino project's build for 64-bit ARM, version 8.0, the same one the Arduino IDE uses) is installed in `~/arm/avrdude`, no sudo or internet needed. Build the `.hex` on the Mac, copy it over, and flash it with `flash_mega.sh`, which stops the web page (it holds the port), flashes and verifies, and starts the page again:
+
+```
+CLI="/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli"
+"$CLI" compile --fqbn arduino:avr:mega --output-dir /tmp/j_mega_hex Testing/jetson_track/j_mega
+scp /tmp/j_mega_hex/j_mega.ino.hex lalitha@192.168.55.1:~/arm/arm_host/
+ssh lalitha@192.168.55.1 'cd ~/arm/arm_host && ./flash_mega.sh j_mega.ino.hex'
+```
+
+A new flash resets the Mega: home again (or switches off and Set as homed) afterwards. To reinstall avrdude: download `avrdude_8.0-arduino.1_Linux_ARM64.tar.gz` from downloads.arduino.cc on the Mac, unpack it and `scp -r` its contents to `~/arm/avrdude/` on the Jetson.
+
 ## Before moving: home
 
 Opening the serial port resets the Mega, which then knows no positions: every move is refused until its axis is homed. Place the carriage at r = 0 by hand (r has no switch yet), then press Home "Both" on the page (or send `HOME`). theta goes left to its switch, backs off, touches it again slowly and ends 2 deg off it; r takes its current position as 0. `HOME_T` / `HOME_R` (or the θ and r buttons) home one axis. STOP aborts homing.

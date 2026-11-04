@@ -51,6 +51,9 @@ class Session:
                        "turn": 0, "tracker": None, "prior": {}, "prev_pages": None,
                        "first_page": first_page, "last_page": last_page}
         self.tracker = pagenum.PageTracker(self.st["tracker"])
+        start = self.st.get("first_page")
+        if self.st["turn"] == 0 and start:
+            self.tracker.start_at(start - start % 2)  # the left page of that spread
         self.prior = pagenum.PositionPrior(self.st["prior"])
         self.pdf = SessionPDF(os.path.join(self.dir, "session.pdf"), title="Scan " + name)
         self.knn = digits.DigitKNN(calib.get("_dir", self.dir))
@@ -79,8 +82,9 @@ class Session:
 
         spread, pages = book.crop_pages(frame, det)
         sides = ("left", "right") if len(pages) == 2 else ("single",)
-        reading = pagenum.read_spread(pages, sides, self.prior.as_prior(),
-                                      self.tracker.expected_left(expected_sheets), knn=self.knn)
+        expected = self.tracker.expected_left(expected_sheets)
+        reading = pagenum.read_spread(pages, sides, self.prior.as_prior(), expected, knn=self.knn,
+                                      cold=expected is None)
         ev = self.tracker.update(reading, expected_sheets)
         if ev["kind"] == "ok" and ev.get("left_now") is not None:
             # the page sequence confirms these numbers: learn this book's digits
@@ -115,7 +119,7 @@ class Session:
 
         rec.update(kind=ev["kind"], event=ev,
                    reading={k: reading.get(k) for k in ("left", "right", "left_src", "right_src",
-                                                         "style", "confidence")},
+                                                         "style", "confidence", "guesses", "match_margin")},
                    candidates=reading.get("candidates", [])[:12])
         self._position(rec, ev)
 
@@ -129,7 +133,7 @@ class Session:
                     else {"prefix": "?t%d%s-" % (turn, side[0].upper())}
                 src = reading.get("%s_src" % ("left" if i == 0 else "right")) or ev.get("left_src")
                 shown = pagenum.label(value, reading.get("style", "D"))
-                if src != "read":
+                if src not in ("read", "matched"):
                     shown += "?"
                 footer = "p. %s  |  turn %d  |  %s  |  %s" % (shown, turn, self._describe(ev), rec["time"])
                 ok, jpg = cv2.imencode(".jpg", page, [cv2.IMWRITE_JPEG_QUALITY, 88])

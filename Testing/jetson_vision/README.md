@@ -27,7 +27,8 @@ Finds the open book, reads its page numbers wherever they are printed, tracks ho
 | `digits.py` | small digit reader (HOG + kNN) for numbers too small for Tesseract; learns the book's own digits |
 | `pdfout.py` | append-only session PDF (incremental updates, page labels, footers) |
 | `session.py` | capture, detect, crop, read, track, append to the PDF, log |
-| `bookcam.py` | CLI and the live web page; `selftest` |
+| `bookcam.py` | CLI, and the camera server behind the app in `host/arm_host`; `selftest` |
+| `results.py` | what the Results view reads; corrections, rescans and the rebuilt `session_corrected.pdf` |
 | `synth.py` | synthetic top-down book frames with ground truth, for `selftest` |
 
 Copy to the Jetson from the repo root:

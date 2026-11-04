@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-client="console">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page turner console</title>
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body class="pt">
+<div class="con full" id="root">
+  <div class="con-main">
+    <h1 class="con-head" id="head">Connecting.</h1>
+    <p class="con-sub" id="sub"></p>
+    <div id="numbers" style="flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; min-height: 0;">
+      <div class="row-end" style="justify-content: space-between; flex-wrap: nowrap;">
+        <div><p class="label" id="pagesLabel">Pages</p><p class="con-num" id="spread">—</p></div>
+        <div style="text-align: right;"><p class="label">Next turn</p><p class="con-num" id="count">—</p></div>
+      </div>
+      <div class="bar" style="margin-top: 12px;"><div id="bar" style="width: 0"></div></div>
+    </div>
+    <div id="gap" style="flex: 1 1 auto;" hidden></div>
+    <div class="row" id="actions" style="gap: 12px; flex-wrap: nowrap;"></div>
+  </div>
+  <div class="con-side">
+    <button class="stop" id="stop" aria-label="Emergency stop"><span id="stop1">Emergency</span><span id="stop2">stop</span></button>
+    <dl class="con-state">
+      <dt>Arm</dt><dd id="arm">—</dd>
+      <dt>Camera</dt><dd id="cam">—</dd>
+      <dt>Link</dt><dd id="link">—</dd>
+    </dl>
+  </div>
+</div>
+<script src="/web/shared.js"></script>
+<script src="/web/console.js"></script>
+</body>
+</html>

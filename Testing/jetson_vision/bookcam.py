@@ -36,6 +36,7 @@ sys.path.insert(0, HERE)
 
 import book  # noqa: E402
 import pagenum  # noqa: E402
+import results  # noqa: E402
 from camera import Camera  # noqa: E402
 from session import Session  # noqa: E402
 
@@ -233,9 +234,11 @@ v.onload=function(){setTimeout(next,300)};v.onerror=function(){setTimeout(next,1
 def serve(args):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from socketserver import ThreadingMixIn
+    from urllib.parse import unquote
 
     cam = _open_camera(args)
     lock = threading.Lock()
+    capture_lock = threading.Lock()  # capture() writes the tracker and PDF: one at a time
     latest = {"frame": cam.frame(), "n": 0}
     state = {"session": None}
 
@@ -266,6 +269,18 @@ def serve(args):
 
     def action(name, body):
         calib = _calib()
+        if name == "correct":
+            return results.correct(SESSIONS, body["session"], body["pdf_page"], body.get("value"))
+        if name == "rebuild":
+            return results.rebuild(SESSIONS, body["session"], calib.get("px_per_mm"))
+        if name == "rescan":
+            img = still()
+            det = book.detect(img, calib)
+            if not det["ok"]:
+                return {"error": "no book: " + det["reason"]}
+            return results.rescan(SESSIONS, body["session"], body["pdf_page"], book.crop_pages(img, det)[1])
+        if name == "searchable":
+            return Session(SESSIONS, calib, body["session"]).finish(ocr=True)
         if name == "calibrate_background":
             return calibrate_background([still() for _ in range(5)], calib)
         if name == "calibrate_book":
@@ -288,7 +303,14 @@ def serve(args):
         if s is None:
             return {"error": "no session: press Start"}
         if name == "session_turn":
-            rec = s.capture(still(), None if s.st["turn"] == 0 else int(body.get("sheets", 1)))
+            if not capture_lock.acquire(False):
+                return {"error": "a capture is already running"}
+            try:
+                # prev_pages, not turn: a first capture that found no book still counts a turn
+                sheets = 0 if not s.st.get("prev_pages") else int(body.get("sheets", 1))
+                rec = s.capture(still(), sheets)
+            finally:
+                capture_lock.release()
             return {k: rec.get(k) for k in ("turn", "kind", "event", "reading", "pdf_pages", "seconds")}
         if name == "session_finish":
             return s.finish(ocr=bool(body.get("ocr")))
@@ -338,6 +360,21 @@ def serve(args):
             if path == "/api/status":
                 s = session()
                 return self._send(200, json.dumps(s.status() if s else {}).encode(), "application/json")
+            if path == "/api/sessions":
+                return self._send(200, json.dumps(results.list_sessions(SESSIONS)).encode(), "application/json")
+            if path.startswith(("/api/session/", "/file/")):
+                try:
+                    if path.startswith("/api/session/"):
+                        out = results.detail(SESSIONS, unquote(path[len("/api/session/"):]))
+                        return self._send(200, json.dumps(out).encode(), "application/json")
+                    name, sub = unquote(path[len("/file/"):]).split("/", 1)
+                    fn = results.file_path(SESSIONS, name, sub)
+                except ValueError as e:
+                    return self._send(404, str(e).encode(), "text/plain")
+                with open(fn, "rb") as f:
+                    data = f.read()
+                ctype = {".pdf": "application/pdf", ".jpg": "image/jpeg"}.get(os.path.splitext(fn)[1], "text/plain")
+                return self._send(200, data, ctype)
             self._send(404, b"not found", "text/plain")
 
         def do_POST(self):

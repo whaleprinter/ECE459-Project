@@ -47,6 +47,9 @@ import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit
+
+from supervisor import Busy, CamClient, CamError, Supervisor
 
 try:
     import queue
@@ -915,8 +918,21 @@ def cmd_status(link):
 
 # ---------- web UI ----------
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+WEB = os.path.join(HERE, "web")
+TURN_FILE = os.path.join(HERE, "turn_path.csv")   # the page turn; without it the session runs by hand
+WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+             ".css": "text/css; charset=utf-8", ".ttf": "font/ttf"}
+# All the console screen may do: named intents, never raw commands or settings
+CONSOLE_POSTS = ("/api/stop", "/api/release", "/api/session/start", "/api/session/pause", "/api/session/resume",
+                 "/api/session/next", "/api/session/finish", "/api/session/answer")
+# bookcam actions that go through the camera gate; session_* only ever come from the Supervisor
+CAM_SETUP = ("calibrate_background", "calibrate_book", "tune", "rescan", "read")
+CAM_RESULTS = ("correct", "rebuild", "searchable")
+
+
 class UIState:
-    def __init__(self, port, fake):
+    def __init__(self, port, fake, cam_url):
         self.port_arg = port
         self.fake = fake
         self.link = None
@@ -924,6 +940,9 @@ class UIState:
         self.jetson = JetsonStats()
         self.log_lines = []
         self.log_lock = threading.Lock()
+        self.cam = CamClient(cam_url)
+        self.sup = Supervisor(lambda: self.link, lambda: self.runner, self.cam, self.log,
+                              read_path_file, TURN_FILE)
 
     def log(self, text):
         print(text)
@@ -951,8 +970,7 @@ class UIState:
 
     def need_idle(self):
         link = self.need_link()
-        if self.runner and self.runner.running:
-            raise LinkError("a path is running")
+        self.sup.gate()
         return link
 
 
@@ -971,16 +989,38 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _static(self, name):
+        path = os.path.join(WEB, name)
+        if name != os.path.basename(name) or not os.path.isfile(path):
+            return self._send(404, {"error": "not found"})
+        with open(path, "rb") as f:
+            self._send(200, f.read(), WEB_TYPES.get(os.path.splitext(name)[1], "application/octet-stream"))
+
+    def _cam(self, path, body=None):
+        """Passes a request on to bookcam. Long timeout: a setup check takes a minute."""
+        try:
+            code, ctype, data = self.state.cam.request(path, body, timeout=180.0)
+        except CamError as e:
+            return self._send(502, {"error": str(e)})
+        self._send(code, data, ctype)
+
     def do_GET(self):
         s = self.state
-        if self.path in ("/", "/index.html"):
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html"), "rb") as f:
-                self._send(200, f.read(), "text/html; charset=utf-8")
-        elif self.path == "/api/state":
+        url = urlsplit(self.path)
+        if url.path == "/":
+            self._static("index.html")
+        elif url.path == "/console":
+            self._static("console.html")
+        elif url.path.startswith("/web/"):
+            self._static(url.path[5:])
+        elif url.path.startswith("/cam/"):
+            self._cam(self.path[4:])
+        elif url.path == "/api/state":
+            s.sup.touch()
             with s.log_lock:
                 log = list(s.log_lines)
             link = s.link
-            self._send(200, {
+            self._send(200, dict(s.sup.snapshot(), **{
                 "connected": bool(link and link.alive),
                 "mega": link.snapshot() if link else None,
                 "config": link.config if link else DEFAULT_CONFIG,
@@ -988,7 +1028,7 @@ class Handler(BaseHTTPRequestHandler):
                 "jetson": s.jetson.snapshot(),
                 "ports": ["fake"] if s.fake else find_ports(),
                 "r0": R0_MM, "log": log,
-            })
+            }))
         else:
             self._send(404, {"error": "not found"})
 
@@ -996,21 +1036,49 @@ class Handler(BaseHTTPRequestHandler):
         s = self.state
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads((self.rfile.read(length) or b"{}").decode())
-            if self.path == "/api/connect":
+            raw = self.rfile.read(length) or b"{}"
+            body = json.loads(raw.decode())
+            client = self.headers.get("X-Client", "main")
+            if client == "console" and self.path not in CONSOLE_POSTS:
+                return self._send(403, {"error": "not from the console screen"})
+            sup = s.sup
+            if self.path == "/api/stop":     # first, and needs no link: the latch holds regardless
+                self._send(200, sup.estop(client))
+            elif self.path == "/api/release":
+                self._send(200, sup.release())
+            elif self.path == "/api/position_ok":
+                self._send(200, sup.confirm_position())
+            elif self.path == "/api/console":
+                sup.console_on = bool(body.get("on"))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/session/start":
+                self._send(200, sup.start(body))
+            elif self.path == "/api/session/pause":
+                self._send(200, sup.pause())
+            elif self.path == "/api/session/resume":
+                self._send(200, sup.resume(body))
+            elif self.path == "/api/session/next":
+                self._send(200, sup.next_page())
+            elif self.path == "/api/session/finish":
+                self._send(200, sup.finish())
+            elif self.path == "/api/session/settings":
+                self._send(200, sup.settings(body))
+            elif self.path == "/api/session/answer":
+                self._send(200, sup.answer(str(body.get("action"))))
+            elif self.path.startswith("/cam/api/"):
+                action = self.path.rsplit("/", 1)[-1]
+                if action in CAM_SETUP:
+                    sup.camera_gate()
+                elif action not in CAM_RESULTS:
+                    return self._send(403, {"error": "the session runs the camera"})
+                self._cam(self.path[4:], raw)
+            elif self.path == "/api/connect":
+                sup.gate()       # opening the port resets the Mega
                 s.connect(body.get("port"))
                 self._send(200, {"ok": True})
             elif self.path == "/api/disconnect":
-                if s.runner and s.runner.running:
-                    raise LinkError("stop the path first")
+                sup.gate()
                 s.disconnect()
-                self._send(200, {"ok": True})
-            elif self.path == "/api/stop":
-                link = s.need_link()
-                if s.runner and s.runner.running:
-                    s.runner.stop()
-                else:
-                    link.stop()
                 self._send(200, {"ok": True})
             elif self.path == "/api/command":
                 self._send(200, {"reply": s.need_idle().send(str(body["line"]).strip())})
@@ -1056,6 +1124,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             else:
                 self._send(404, {"error": "not found"})
+        except Busy as e:
+            self._send(409, {"error": str(e)})
+        except CamError as e:
+            self._send(502, {"error": str(e)})
         except (LinkError, ValueError, KeyError, TypeError) as e:
             self._send(400, {"error": str(e)})
 
@@ -1065,8 +1137,8 @@ class ThreadingServer(socketserver.ThreadingMixIn, HTTPServer):
     allow_reuse_address = True
 
 
-def cmd_ui(port, fake, host, http_port):
-    state = UIState(port, fake)
+def cmd_ui(port, fake, host, http_port, cam_url):
+    state = UIState(port, fake, cam_url)
     Handler.state = state
     try:
         state.connect()
@@ -1098,10 +1170,11 @@ def main():
     # the page is not open to the rest of the network unless you ask for it
     ui.add_argument("--host", default="192.168.55.1", help="address to serve on (0.0.0.0 = every network)")
     ui.add_argument("--http-port", type=int, default=8000)
+    ui.add_argument("--cam", default="http://192.168.55.1:8001", help="where bookcam.py serve answers")
     args = parser.parse_args()
 
     if args.mode == "ui":
-        cmd_ui(args.port, args.fake, args.host, args.http_port)
+        cmd_ui(args.port, args.fake, args.host, args.http_port, args.cam)
         return
     if args.mode not in ("shell", "run", "status"):
         parser.print_help()

@@ -1,5 +1,7 @@
 # arm_host: the Jetson side of the Jetson track
 
+To install, start and run the whole machine, see [docs/GUIDE.md](../../docs/GUIDE.md). Start it with `~/arm/arm_host/start.sh` on the Jetson. This file is the reference for the arm host itself.
+
 Drives the `j_mega` sketch (`Testing/jetson_track/j_mega`) over USB serial. Python 3.6, standard library only, so nothing to install on the Jetson.
 
 ## Setup (once)
@@ -64,9 +66,35 @@ From a terminal on the Jetson:
 
 Toolpath files: one point per line, `theta,r` or `theta,r,feed` (degrees, mm, percent), or a command like `T 30 R 5 F 50`. Lines starting with `#` are skipped.
 
-## The web page
+## The app
 
-- STOP (top right): stops the arm at once and empties the Mega's queue (sends `!`). Works during a path.
+`arm_host.py ui` serves one app for the arm and the book camera, at http://192.168.55.1:8000 (the main screen) and http://192.168.55.1:8000/console (the small console screen, 800 x 480, also opened by "Pop out console"). `bookcam.py serve` must be running too: it stays a separate process so a slow page read can never delay the stop, and this app reaches it at `--cam` (default http://192.168.55.1:8001). The pages are in `web/`.
+
+Views: Run (session, timer, live view), Arm (below), Camera (calibration, setup check, reading numbers), Results (scans, corrections, PDFs), System (connection, Jetson, link, log, raw commands).
+
+**The emergency stop is software.** It sends `!` over USB, so it needs the Jetson, the host and the USB link all working, and it does not cut power. When the link is lost the console says the stop cannot reach the arm. The Mega has no enable pin, so the motors stay powered and hold weakly; cutting 12 V would let the arm drop.
+
+- It stays on until released (two presses, on either screen). The Mega itself does not latch `!`; `supervisor.py` does.
+- If the arm was moving, the position is in doubt: the session will not resume until "The position is right" is pressed.
+
+**One owner.** `supervisor.py` is in front of every motion and setup request. While the stop is on, a session runs, a path runs or the Mega is moving, those requests get HTTP 409. The console screen may only use named actions (`CONSOLE_POSTS` in `arm_host.py`); everything else gets 403. Nothing is authenticated: the address it binds to is the only protection, so do not serve it on 0.0.0.0 casually.
+
+**The session.** Cycle: turn, settle, capture, read, wait for the timer. The timer starts when the page has landed. Pause takes effect between turns, because the Mega has no feed hold. To stop mid-turn, use the emergency stop. Events a person must answer hold the session: no book, no turn, extra sheets, wrong position, a failed turn, three unsure readings in a row, a Mega restart, a lost link. If no screen polls for 6 s the session pauses, or the arm stops if it is mid-turn.
+
+**The page turn is not built.** A turn is the toolpath in `turn_path.csv` next to `arm_host.py` (same format as `run`; it must end parked clear of the camera). Without that file the session runs by hand: Next page means "I turned it, capture now", and the timer only reminds you. `SETTLE_S` in `supervisor.py` (2 s) is a guess, not a measurement.
+
+A session does not survive restarting `arm_host.py`, though what was scanned stays under Results.
+
+Try it with no hardware (`fake_cam.py` stands in for the camera; `--script no_book,extra` makes it report problems):
+
+```
+python3 fake_cam.py --port 8011 &
+python3 -u arm_host.py --fake ui --host 127.0.0.1 --cam http://127.0.0.1:8011
+python3 test_supervisor.py
+```
+
+### The Arm view
+
 - Drawing: click points or freehand, shapes, real-shape view (seen from above as the reader sees the book: theta 0 on the left) or joint view, "straight lines in X/Y" splits segments into 1 mm pieces (the Mega plans across them, so they no longer cause stop-and-go). R0 is the pivot-to-tool distance at r = 0: 0, since r is measured from the center; it only affects drawing.
 - Move: Home (both, θ, r), θ max (Sweep max, set by hand, back to the code's value), feed slider (percent of top speed, used by Run and the jog buttons), jog theta and r, go to a point, "To start" (just off the theta switch, r 0), clear an alarm, send any command.
 - Mega panel: which axes are homed, state (idle, run, homing, alarm, or "no status" if the Mega stops answering), live position (also the red ring on the drawing), queue fill, speed, alarm, switches, last event, limits and speeds read from the Mega, microstepping.

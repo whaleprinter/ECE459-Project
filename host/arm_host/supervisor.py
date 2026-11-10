@@ -17,6 +17,7 @@ the session runs by hand: Next page means "I turned it, capture now".
 """
 import json
 import os
+import socket
 import threading
 import time
 import urllib.error
@@ -44,22 +45,31 @@ class CamError(Exception):
 
 
 class CamClient:
-    """Talks to `bookcam.py serve`."""
+    """Talks to `bookcam.py serve`. base may list several addresses, comma
+    separated: the first that answers is used until it stops answering."""
 
     def __init__(self, base):
-        self.base = base.rstrip("/")
+        self.bases = [b.strip().rstrip("/") for b in base.split(",") if b.strip()]
+        self.base = self.bases[0]
 
     def request(self, path, body=None, timeout=5.0):
         """Returns (status, content type, bytes). body=None is a GET."""
         data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
-        req = urllib.request.Request(self.base + path, data=data)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as res:
-                return res.status, res.headers.get("Content-Type", "application/octet-stream"), res.read()
-        except urllib.error.HTTPError as e:
-            return e.code, e.headers.get("Content-Type", "text/plain"), e.read()
-        except (urllib.error.URLError, OSError) as e:
-            raise CamError("camera not answering: %s" % getattr(e, "reason", e))
+        last = None
+        for base in [self.base] + [b for b in self.bases if b != self.base]:
+            req = urllib.request.Request(base + path, data=data)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as res:
+                    self.base = base
+                    return res.status, res.headers.get("Content-Type", "application/octet-stream"), res.read()
+            except urllib.error.HTTPError as e:
+                self.base = base
+                return e.code, e.headers.get("Content-Type", "text/plain"), e.read()
+            except (urllib.error.URLError, OSError) as e:
+                last = e
+                if isinstance(getattr(e, "reason", None), socket.timeout) or isinstance(e, socket.timeout):
+                    break    # it answered too slowly: trying elsewhere would repeat the request
+        raise CamError("camera not answering: %s" % getattr(last, "reason", last))
 
     def post(self, action, body=None, timeout=CAPTURE_TIMEOUT_S):
         _, _, data = self.request("/api/" + action, body or {}, timeout)

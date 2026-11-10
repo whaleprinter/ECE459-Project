@@ -47,7 +47,7 @@ import termios
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from supervisor import Busy, CamClient, CamError, Supervisor
 
@@ -1016,7 +1016,9 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path.startswith("/cam/"):
             self._cam(self.path[4:])
         elif url.path == "/api/state":
-            s.sup.touch()
+            # The view-only display can't stop anything, so it doesn't count as someone watching
+            if parse_qs(url.query).get("client") != ["display"]:
+                s.sup.touch()
             with s.log_lock:
                 log = list(s.log_lines)
             link = s.link
@@ -1039,6 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(length) or b"{}"
             body = json.loads(raw.decode())
             client = self.headers.get("X-Client", "main")
+            if client == "display":
+                return self._send(403, {"error": "the display screen is view only"})
             if client == "console" and self.path not in CONSOLE_POSTS:
                 return self._send(403, {"error": "not from the console screen"})
             sup = s.sup
@@ -1137,6 +1141,19 @@ class ThreadingServer(socketserver.ThreadingMixIn, HTTPServer):
     allow_reuse_address = True
 
 
+def make_servers(hosts, http_port, log=print):
+    """One server per address in "a,b". An address that isn't there right now
+    (the USB link with the Mac unplugged) is skipped rather than fatal."""
+    servers = []
+    for h in [h.strip() for h in hosts.split(",") if h.strip()]:
+        try:
+            servers.append(ThreadingServer((h, http_port), Handler))
+            log("listening on http://%s:%d" % (h, http_port))
+        except OSError as e:
+            log("cannot listen on %s:%d: %s" % (h, http_port, e.strerror or e))
+    return servers
+
+
 def cmd_ui(port, fake, host, http_port, cam_url):
     state = UIState(port, fake, cam_url)
     Handler.state = state
@@ -1144,10 +1161,14 @@ def cmd_ui(port, fake, host, http_port, cam_url):
         state.connect()
     except LinkError as e:
         state.log("not connected yet: %s" % e)
-    server = ThreadingServer((host, http_port), Handler)
-    print("open http://%s:%d in a browser (Ctrl-C to quit)" % (host, http_port))
+    servers = make_servers(host, http_port, state.log)
+    if not servers:
+        raise SystemExit("could not listen on any of: %s" % host)
+    for srv in servers[1:]:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print("open http://%s:%d in a browser (Ctrl-C to quit)" % (servers[0].server_address[0], http_port))
     try:
-        server.serve_forever()
+        servers[0].serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
@@ -1168,9 +1189,12 @@ def main():
     ui = sub.add_parser("ui", help="web page with status, jog and paths")
     # 192.168.55.1 is the Jetson's address on the USB cable to the laptop, so
     # the page is not open to the rest of the network unless you ask for it
-    ui.add_argument("--host", default="192.168.55.1", help="address to serve on (0.0.0.0 = every network)")
+    # 192.168.55.1 for the Mac, 127.0.0.1 for the display on the Jetson itself
+    ui.add_argument("--host", default="192.168.55.1,127.0.0.1",
+                    help="addresses to serve on, comma separated (0.0.0.0 = every network)")
     ui.add_argument("--http-port", type=int, default=8000)
-    ui.add_argument("--cam", default="http://192.168.55.1:8001", help="where bookcam.py serve answers")
+    ui.add_argument("--cam", default="http://127.0.0.1:8001,http://192.168.55.1:8001",
+                    help="where bookcam.py serve answers; several, comma separated, are tried in order")
     args = parser.parse_args()
 
     if args.mode == "ui":

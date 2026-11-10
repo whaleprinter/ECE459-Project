@@ -7,7 +7,7 @@ Two programs run on the Jetson:
 | Program | Job | Address |
 |---|---|---|
 | `host/arm_host/arm_host.py ui` | Owns the serial port to the Mega, runs the session, serves the app | http://192.168.55.1:8000 |
-| `Testing/jetson_vision/bookcam.py serve` | Camera, page reading, PDFs | http://192.168.55.1:8001 (the app talks to it; you don't need to open it) |
+| `Testing/jetson_vision/bookcam.py serve` | Camera, page reading, PDFs | http://127.0.0.1:8001, on the Jetson only (the app talks to it; you don't need to open it) |
 
 They stay separate so a slow page read can never delay the stop.
 
@@ -15,6 +15,7 @@ They stay separate so a slow page read can never delay the stop.
 |---|---|
 | Main screen | http://192.168.55.1:8000 |
 | Console screen | http://192.168.55.1:8000/console, or **Pop out console** on the main screen |
+| The machine's own display | The console, view only, on the Jetson's HDMI screen (below) |
 
 More detail lives in `host/arm_host/README.md` (arm host) and `Testing/jetson_vision/README.md` (how the page reading works).
 
@@ -54,17 +55,47 @@ To read the logs:
 ssh lalitha@192.168.55.1 'tail -n 40 ~/arm/arm_ui.log; tail -n 20 ~/vision/serve.log'
 ```
 
-### The console screen
+### The display on the machine
 
-Open http://192.168.55.1:8000/console full screen on the console's display. It is laid out for 800 x 480 and fills whatever screen it gets.
+The HDMI screen on the Jetson shows the console in view-only mode (http://127.0.0.1:8000/console?display): status, pages, countdown, the cycle step, and whether the stop is on. It is not a touchscreen, so it has no buttons, and its stop block says to stop from the main screen. The app refuses every command from it.
 
-The app listens on `192.168.55.1`, the USB link to the Mac. If the console's display is plugged into the Jetson itself and the Mac is unplugged, that address may disappear. Check this before relying on it. To serve on another address:
+It doesn't count as a screen that's watching. If the main screen goes away during a session, the session still pauses, even with the display up.
+
+To start it (it waits for the app) or take it off the screen:
+
+```bash
+ssh lalitha@192.168.55.1 '~/arm/arm_host/display.sh'
+```
+
+```bash
+ssh lalitha@192.168.55.1 '~/arm/arm_host/display.sh stop'
+```
+
+It does not start by itself after a reboot unless you choose to make it, by adding it to the desktop's startup programs:
+
+```bash
+ssh lalitha@192.168.55.1 'mkdir -p ~/.config/autostart && cp ~/arm/arm_host/page-turner-display.desktop ~/.config/autostart/'
+```
+
+To undo that:
+
+```bash
+ssh lalitha@192.168.55.1 'rm ~/.config/autostart/page-turner-display.desktop'
+```
+
+- **The screen lock:** while the display runs, it keeps the screen from blanking and locking. It can't unlock a screen that is already locked: use a keyboard at the Jetson.
+- **Size:** it is scaled for the 1024 x 768 screen. Change it with `PAGE_TURNER_DISPLAY_SCALE` (default 1.25).
+- **Logs:** `~/arm/display.log`.
+
+### Addresses
+
+The app listens on `192.168.55.1` (the USB link to the Mac) and `127.0.0.1` (the display on the Jetson). If one isn't there when it starts, for example with the Mac unplugged, it skips it and keeps the other. The camera listens on `127.0.0.1` only. `PAGE_TURNER_HOST` replaces the app's list:
 
 ```bash
 ssh lalitha@192.168.55.1 'PAGE_TURNER_HOST=127.0.0.1 ~/arm/arm_host/start.sh'
 ```
 
-There is no password on the app, so the address it listens on is its only protection. Don't use `0.0.0.0` on a shared network.
+There is no password on the app, so the addresses it listens on are its only protection. Don't use `0.0.0.0` on a shared network.
 
 ---
 
@@ -77,7 +108,7 @@ scp Testing/jetson_vision/*.py lalitha@192.168.55.1:vision/
 ```
 
 ```bash
-scp -r host/arm_host/*.py host/arm_host/*.sh host/arm_host/README.md host/arm_host/web lalitha@192.168.55.1:arm/arm_host/
+scp -r host/arm_host/*.py host/arm_host/*.sh host/arm_host/*.desktop host/arm_host/README.md host/arm_host/web lalitha@192.168.55.1:arm/arm_host/
 ```
 
 Copying changes nothing until the programs restart:
@@ -405,6 +436,8 @@ None of this is built. This section records the design so it can be added withou
 | Symptom | Likely cause and fix |
 |---|---|
 | The page won't open | Check the cable and `ping 192.168.55.1`, then run `start.sh` |
+| The HDMI screen shows the login screen | The desktop locked before the display started. Unlock it with a keyboard at the Jetson |
+| The HDMI screen shows the desktop | The app isn't running (the display waits for it), or the display is off: run `display.sh` |
 | "The camera is not answering" | It takes several seconds after starting. If it stays, read `~/vision/serve.log`. Only one program can hold the camera |
 | Live view is black or very dark | The light changed since calibrating, so recalibrate (section 4) |
 | Every capture says the book isn't found | The book moved, or the arm is in view. Check the overlay, then recalibrate |
@@ -462,7 +495,7 @@ ssh lalitha@192.168.55.1 'cd ~/vision && (setsid nohup python3 -u bookcam.py ser
 ssh lalitha@192.168.55.1 'cd ~/arm/arm_host && (setsid nohup python3 -u arm_host.py ui > ~/arm/arm_ui.log 2>&1 < /dev/null &)'
 ```
 
-The arm page is then at http://192.168.55.1:8000 and the camera page at http://192.168.55.1:8001. `start.sh` and `stop.sh` stay on the Jetson and keep working with the old version. The new files left there are simply unused.
+The arm page is then at http://192.168.55.1:8000 and the camera page at http://192.168.55.1:8001. `start.sh` and `stop.sh` stay on the Jetson. `stop.sh` still works, but don't use `start.sh` with the old version: it starts the old camera page on 127.0.0.1 only, where the Mac can't reach it. Use the two start commands above. Take the display off first (`display.sh stop`), because the old version has no view-only mode. The new files left there are simply unused.
 
 ### Come back to the unified app
 

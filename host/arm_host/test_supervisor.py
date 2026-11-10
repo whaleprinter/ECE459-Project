@@ -286,5 +286,64 @@ class ByHand(Rig):
         self.assertEqual(self.snap()["session"]["left"], 216)
 
 
+class Screens(unittest.TestCase):
+    """The HTTP rules for the console and the view-only display."""
+
+    def setUp(self):
+        self.camsrv = fake_cam.serve("127.0.0.1", 0)
+        threading.Thread(target=self.camsrv.serve_forever, daemon=True).start()
+        self.state = arm_host.UIState(None, True, "http://127.0.0.1:%d" % self.camsrv.server_address[1])
+        self.state.connect()
+        arm_host.Handler.state = self.state
+        self.servers = arm_host.make_servers("127.0.0.1", 0, lambda m: None)
+        threading.Thread(target=self.servers[0].serve_forever, daemon=True).start()
+        self.base = "http://127.0.0.1:%d" % self.servers[0].server_address[1]
+
+    def tearDown(self):
+        self.servers[0].shutdown()
+        self.state.sup.alive = False
+        self.state.disconnect()
+        self.camsrv.shutdown()
+
+    def call(self, path, body=None, client=None):
+        import urllib.error
+        import urllib.request
+        data = None if body is None else b"{}"
+        req = urllib.request.Request(self.base + path, data=data, headers={"X-Client": client} if client else {})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_display_does_not_count_as_watching(self):
+        sup = self.state.sup
+        sup.last_client = 0.0
+        self.assertEqual(self.call("/api/state?client=display"), 200)
+        self.assertEqual(sup.last_client, 0.0)
+        self.call("/api/state?client=console")
+        self.assertGreater(sup.last_client, 0.0)
+
+    def test_display_cannot_send_anything(self):
+        for path in ("/api/stop", "/api/release", "/api/session/next", "/api/goto"):
+            self.assertEqual(self.call(path, {}, "display"), 403, path)
+        self.assertFalse(self.state.sup.latched)
+
+    def test_console_can_stop(self):
+        self.assertEqual(self.call("/api/stop", {}, "console"), 200)
+        self.assertTrue(self.state.sup.latched)
+
+    def test_camera_found_on_its_second_address(self):
+        port = self.camsrv.server_address[1]
+        cam = CamClient("http://127.0.0.1:1,http://127.0.0.1:%d" % port)
+        self.assertTrue(cam.ok())
+        self.assertEqual(cam.base, "http://127.0.0.1:%d" % port)
+
+    def test_missing_address_is_skipped(self):
+        servers = arm_host.make_servers("127.0.0.1,192.0.2.99", 0, lambda m: None)
+        self.assertEqual(len(servers), 1)
+        servers[0].server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -130,3 +130,9 @@ body.pt { min-height: 100vh; }
 .live { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; filter: sepia(8%); background: var(--line); }
 .con.full { width: 100vw; height: 100vh; }
 .con-off { display: flex; align-items: center; }
+/* the view-only display on the machine */
+.view-only, .view-only * { cursor: none !important; }
+.stop.indicator { background: transparent; color: var(--muted); border: 2px solid var(--muted); font-size: 26px; cursor: default; }
+.stop.indicator.latched { color: var(--stop); border: 4px solid var(--stop); font-size: 34px; }
+.pt[data-theme="dark"] .stop.indicator.latched { color: var(--text); border-color: var(--text); }
+.view-only #actions { min-height: 72px; align-items: center; gap: 4px 28px; font-size: 24px; }

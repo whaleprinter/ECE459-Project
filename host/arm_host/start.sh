@@ -3,16 +3,19 @@
 #   ~/arm/arm_host/start.sh
 # Safe to run again: whatever is already running is left alone. That matters,
 # because starting the app opens the port, which resets the Mega.
-# PAGE_TURNER_HOST picks another address (default: the USB link to the Mac).
-HOST="${PAGE_TURNER_HOST:-192.168.55.1}"
+# The app listens on 192.168.55.1 (the USB link to the Mac) and 127.0.0.1 (the
+# display on the Jetson); PAGE_TURNER_HOST replaces that list. The camera only
+# needs to answer the app, so it listens on 127.0.0.1.
 VISION="$HOME/vision"
 APP="$HOME/arm/arm_host"
+HOSTS="${PAGE_TURNER_HOST:-192.168.55.1,127.0.0.1}"
+FIRST="${HOSTS%%,*}"
 
 answers() {   # answers URL: true once something replies
-  python3 - "$1" <<'E' 2>/dev/null
+  python3 - "$1" <<'P' 2>/dev/null
 import sys, urllib.request
 urllib.request.urlopen(sys.argv[1], timeout=2).read()
-E
+P
 }
 wait_for() {  # wait_for URL SECONDS NAME
   for _ in $(seq 1 "$2"); do
@@ -28,19 +31,19 @@ if pgrep -f "[b]ookcam.py serve" > /dev/null; then
   echo "book camera already running"
 else
   echo "starting the book camera"
-  (cd "$VISION" && setsid nohup python3 -u bookcam.py serve --host "$HOST" > "$VISION/serve.log" 2>&1 < /dev/null &)
-  wait_for "http://$HOST:8001/api/status" 30 "book camera" || status=1
+  (cd "$VISION" && setsid nohup python3 -u bookcam.py serve --host 127.0.0.1 > "$VISION/serve.log" 2>&1 < /dev/null &)
+  wait_for "http://127.0.0.1:8001/api/status" 30 "book camera" || status=1
 fi
 
 if pgrep -f "[a]rm_host.py ui" > /dev/null; then
   echo "app already running (the Mega was not reset)"
 else
   echo "starting the app (this resets the Mega: set the arm up again)"
-  (cd "$APP" && setsid nohup python3 -u arm_host.py ui --host "$HOST" --cam "http://$HOST:8001" > "$HOME/arm/arm_ui.log" 2>&1 < /dev/null &)
-  wait_for "http://$HOST:8000/api/state" 20 "app" || status=1
+  (cd "$APP" && setsid nohup python3 -u arm_host.py ui --host "$HOSTS" > "$HOME/arm/arm_ui.log" 2>&1 < /dev/null &)
+  wait_for "http://$FIRST:8000/api/state" 20 "app" || status=1
 fi
 
 echo
-echo "main screen     http://$HOST:8000"
-echo "console screen  http://$HOST:8000/console"
+echo "main screen     http://$FIRST:8000"
+echo "console screen  http://$FIRST:8000/console"
 exit $status

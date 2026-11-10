@@ -31,7 +31,8 @@ if pgrep -f "[b]ookcam.py serve" > /dev/null; then
   echo "book camera already running"
 else
   echo "starting the book camera"
-  (cd "$VISION" && setsid nohup python3 -u bookcam.py serve --host 127.0.0.1 > "$VISION/serve.log" 2>&1 < /dev/null &)
+  # exec: the subshell becomes the program, so nothing is left holding this script's output (an ssh session would hang)
+  (cd "$VISION" && exec setsid nohup python3 -u bookcam.py serve --host 127.0.0.1 > "$VISION/serve.log" 2>&1 < /dev/null) &
   wait_for "http://127.0.0.1:8001/api/status" 30 "book camera" || status=1
 fi
 
@@ -39,7 +40,7 @@ if pgrep -f "[a]rm_host.py ui" > /dev/null; then
   echo "app already running (the Mega was not reset)"
 else
   echo "starting the app (this resets the Mega: set the arm up again)"
-  (cd "$APP" && setsid nohup python3 -u arm_host.py ui --host "$HOSTS" > "$HOME/arm/arm_ui.log" 2>&1 < /dev/null &)
+  (cd "$APP" && exec setsid nohup python3 -u arm_host.py ui --host "$HOSTS" > "$HOME/arm/arm_ui.log" 2>&1 < /dev/null) &
   wait_for "http://$FIRST:8000/api/state" 20 "app" || status=1
 fi
 

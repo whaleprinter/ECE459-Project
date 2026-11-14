@@ -126,7 +126,7 @@ ssh lalitha@192.168.55.1 '~/arm/arm_host/start.sh'
 Build on the Mac, then flash from the Jetson. `flash_mega.sh` stops the app, flashes, and starts the app again. It does not restart the book camera, which keeps running.
 
 ```bash
-"/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli" compile --fqbn arduino:avr:mega --output-dir /tmp/j_mega_hex Testing/jetson_track/j_mega
+"/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli" compile --fqbn arduino:avr:mega --output-dir /tmp/j_mega_hex firmware/j_mega
 ```
 
 ```bash
@@ -161,22 +161,26 @@ python3 test_supervisor.py
 
 Do this whenever the Mega has reset: after a power cycle, a flash, or a restart of the app. The Mega forgets where it is every time, and refuses to move an unhomed axis. All of this is on the **Arm** view.
 
-### While the limit switches are removed (the current state)
+### With the limit switches fitted (the current state)
 
-Unplugged switches read as pressed, so homing can't work.
+The switches plug into the Mega Shield: θ min J202, θ max J203, r min J302, and the touch switch on the boom J303. [ARCHITECTURE.md](ARCHITECTURE.md) has the pin map.
 
-1. Press **Switches off** twice. The Mega ignores the switches until it resets.
-2. Move the arm by hand to a pose you can measure. Put the carriage at the center for r = 0.
+1. Under **Switch test**, tap each switch by hand and check that it shows Pressed, then passes. Nothing moves. Do this after any rewiring.
+2. Press **Both** under **Home**. r goes in to its switch first, then θ goes to its left switch. Each backs off, touches again slowly and ends 4 mm or 2° off its switch.
+3. Once after homing, and whenever the switches move, press **Sweep max**. If it reports more than 140°, set **θ maximum** back to 140: that is the highest angle that lifts reliably.
+
+r has no switch at its outer end. Only the soft limit (r max in the Mega's config) stops it there.
+
+### With switches unplugged
+
+An unplugged switch reads as pressed, so homing can't work.
+
+1. Press **Switches off** twice. The Mega ignores the limit switches until it resets.
+2. Move the arm by hand to a pose you can measure. r is the distance from where the r min switch trips.
 3. Under **By hand**, type where θ and r are now.
 4. Press **Set as homed** twice. Nothing moves.
 
-With the switches off, only the soft limits protect θ, and they are only right if the pose you typed is right. Nothing stops θ at its physical ends.
-
-### With the limit switches fitted
-
-1. Put the carriage at r = 0 by hand. r has no switch.
-2. Press **Both** under **Home**. θ goes to its left switch, backs off, touches again slowly and ends 2° off it. r takes its current position as 0.
-3. Once after homing, and whenever the switches move, press **Sweep max**. If it reports more than 140°, set **θ maximum** back to 140: that is the highest angle that lifts reliably.
+With the switches off, only the soft limits protect θ and r, and they are only right if the pose you typed is right.
 
 ### Tuning
 
@@ -395,7 +399,7 @@ None of this is built. This section records the design so it can be added withou
 
 ### What has to change
 
-1. **Wiring.** A spare Mega input, normally closed to ground with the pull-up on, like the θ switches, so a broken wire reads as pressed. Pins 8 and 9 are taken. Measure how far the switch travels before the tool is fully pressed, because that sets the allowed overtravel.
+1. **Wiring.** A spare Mega input, normally closed to ground with the pull-up on, like the θ switches, so a broken wire reads as pressed. It is fitted: the touch switch on the boom, on the shield's J303 port (D48). The firmware reports it but does not act on it yet. Measure how far the switch travels before the tool is fully pressed, because that sets the allowed overtravel.
 
 2. **Firmware (`j_mega`).** Add a guarded move: run toward a target, and stop if the switch trips.
    - Report `contact theta=<deg> r=<mm>` on a trip, or `nocontact` if the target is reached first.

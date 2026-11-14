@@ -75,6 +75,9 @@
 /* data */
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 18px; font-size: 18px; line-height: 1.5; }
 .kv dt { color: var(--muted); }
+.swtest { display: grid; grid-template-columns: repeat(4, auto); justify-content: start; gap: 4px 16px; font-size: 18px; line-height: 1.5; align-items: baseline; }
+.swtest .head, .swtest .dim { color: var(--muted); }
+.swtest .down { color: var(--accent); font-weight: 600; }
 .kv dd { color: var(--text); overflow-wrap: anywhere; }
 .bar { height: 6px; background: var(--line); width: 100%; }
 .bar div { height: 100%; background: var(--accent); transition: width .4s; }

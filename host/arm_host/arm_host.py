@@ -28,8 +28,8 @@ mm, percent), or a command such as "T 30 R 5 F 50". Blank lines and lines
 starting with # are skipped.
 
 Opening the port resets the Mega, which then knows no positions: send HOME
-(or HOME_T / HOME_R) before moving. theta homes on its left switch; r has
-no switch yet, so place the carriage at r = 0 by hand before HOME_R.
+(or HOME_T / HOME_R) before moving. r homes on the switch at the inner end
+of its slide first, then theta on its left switch.
 """
 
 import argparse
@@ -63,16 +63,21 @@ except ImportError:   # pragma: no cover
 TUNE_KEYS = ["theta_speed", "r_speed", "theta_accel", "r_accel", "theta_start", "r_start", "theta_jump", "r_jump"]
 
 DEFAULT_CONFIG = {
-    "theta_min": 2.0, "theta_max": 140.0, "r_min": 0.0, "r_max": 144.59,
+    "theta_min": 2.0, "theta_max": 140.0, "r_min": 4.0, "r_max": 144.59,
     "theta_speed": 30.0, "r_speed": 40.0, "theta_accel": 60.0, "r_accel": 150.0,
     "theta_start": 3.0, "r_start": 2.0, "theta_jump": 4.0, "r_jump": 8.0,
     "theta_steps_per_deg": 65.096, "r_steps_per_mm": 200.0,
     "queue": 31, "switches": 0,
 }
 
-# Distance from the pivot to the tool when the carriage is at r = 0. r is
-# measured from the center (HOME_R is sent with the carriage at the center),
-# so this is 0. Only used to draw the real shape and X/Y shapes.
+# The switch inputs j_mega reports, in its order. The Mega pin of each comes
+# from the config line (pin_<name>, -1 = not fitted), so the pinout lives in
+# the sketch only.
+SWITCH_NAMES = ["theta_min", "theta_max", "r_min", "r_max", "touch"]
+FAKE_PINS = {"theta_min": 9, "theta_max": 22, "r_min": 10, "r_max": -1, "touch": 48}
+
+# Distance from the pivot to the tool when the carriage is at r = 0 (where
+# the r_min switch trips). Only used to draw the real shape and X/Y shapes.
 R0_MM = 0.0
 
 BAUD = 115200
@@ -177,21 +182,25 @@ class FakeMega:
         self.moving = False
         self.homed = [False, False]
         self.switches_off = False
+        self.motors = [True, True]
         self.homing = None           # time HOME finishes, while homing
         self.lock = threading.Lock()
         self.alive = True
         for line in ["ready", "microstepping: theta 1/16 (65.10 steps/deg), r 1/8 (200.00 steps/mm)", self._config(),
-                     "# switches: theta_min released, theta_max released, r_min not fitted, r_max not fitted",
-                     "# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R"]:
+                     self.SWITCH_LINE,
+                     "# not homed: HOME (r to its switch, then theta), or HOME_T / HOME_R (or SET_HOMED by hand)"]:
             self.out.put(line)
         threading.Thread(target=self._motion, daemon=True).start()
+
+    SWITCH_LINE = "# switches: theta_min released, theta_max released, r_min released, r_max not fitted, touch released"
 
     def _config(self):
         c = self.cfg
         keys = ["theta_min", "theta_max", "r_min", "r_max", "theta_speed", "r_speed", "theta_accel", "r_accel",
                 "theta_start", "r_start", "theta_jump", "r_jump", "theta_steps_per_deg", "r_steps_per_mm"]
         return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 " + (
-            "switches=off theta_home=manual" if self.switches_off else "switches=2 theta_home=switch") + " r_home=manual"
+            "switches=off theta_home=manual r_home=manual" if self.switches_off else
+            "switches=3 theta_home=switch r_home=switch") + "".join(" pin_%s=%d" % (n, FAKE_PINS[n]) for n in SWITCH_NAMES)
 
     def _position(self):
         t, r = self.pos
@@ -201,9 +210,10 @@ class FakeMega:
     def _status(self):
         state = "homing" if self.homing else "run" if (self.moving or self.moves) else "idle"
         homed = ",".join(n for n, h in zip(("theta", "r"), self.homed) if h) or "none"
-        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=%s homed=%s" % (
+        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=%s homed=%s motors=%s inputs=none" % (
             state, self.pos[0], self.pos[1], len(self.moves), self.feed, self.speed * 100,
-            "off" if self.switches_off else "none", homed)
+            "off" if self.switches_off else "none", homed,
+            ",".join(n for n, on in zip(("theta", "r"), self.motors) if on) or "none")
 
     def write(self, data):
         with self.lock:
@@ -271,8 +281,15 @@ class FakeMega:
             self.out.put("ok")
         elif line in ("SWITCHES OFF", "SWITCHES ON"):
             self.switches_off = line.endswith("OFF")
-            self.out.put("# switches: OFF (SWITCHES OFF), nothing stops theta at its ends" if self.switches_off else
-                         "# switches: theta_min released, theta_max released, r_min not fitted, r_max not fitted")
+            self.out.put("# switches: OFF (SWITCHES OFF), nothing stops theta or r at their ends" if self.switches_off else
+                         self.SWITCH_LINE)
+            self.out.put("ok")
+        elif re.match(r"MOTORS (ON|OFF)( [TR])?$", line):
+            on = line.split()[1] == "ON"
+            for a in ([0, 1] if len(line.split()) == 2 else ["TR".index(line[-1])]):
+                self.motors[a] = on
+                if not on:
+                    self.homed[a] = False
             self.out.put("ok")
         elif line == "SET_HOMED" or line.startswith("SET_HOMED "):
             vals = dict((k, float(v)) for k, v in re.findall(r"([TR])\s*(-?[\d.]+)", line[9:]))
@@ -298,11 +315,13 @@ class FakeMega:
                 self.out.put("err switches are off: SWITCHES ON, or set theta by hand with SET_HOMED")
                 return
             self.home_axes = [a for a, n in ((1, "R"), (0, "T")) if line == "HOME" or line.endswith(n)]
-            self.homing = time.time() + (2.0 if 0 in self.home_axes else 0.1)
+            off = [a for a in self.home_axes if not self.motors[a]]
+            if off:
+                self.out.put("err %s motor is off, send MOTORS ON" % ("theta", "r")[off[0]])
+                return
+            self.homing = time.time() + 2.0
             if 1 in self.home_axes:
-                self.out.put("# r has no home switch: homed where it stands, now 0.000 mm")
-            if 0 in self.home_axes:
-                self.out.put("# homing theta toward theta_min")
+                self.out.put("# homing r toward r_min")
         elif self.homing:
             self.out.put("err busy homing (! stops it)")
         elif re.match(r"^[TRF]", line):
@@ -326,6 +345,8 @@ class FakeMega:
                 value = float(number)
             except ValueError:
                 return "err invalid number"
+            if letter in "TR" and not self.motors["TR".index(letter)]:
+                return "err %s motor is off, send MOTORS ON" % ("theta" if letter == "T" else "r")
             if letter in "TR" and not self.homed["TR".index(letter)]:
                 return "err %s not homed, send HOME or HOME_%s" % ("theta" if letter == "T" else "r", letter)
             if letter == "T":
@@ -355,7 +376,9 @@ class FakeMega:
                     self.homing = None
                     for a in self.home_axes:
                         self.homed[a] = True
-                        self.pos[a] = 2.0 if a == 0 else 0.0
+                        self.pos[a] = self.cfg["theta_min" if a == 0 else "r_min"]
+                    if 1 in self.home_axes:
+                        self.out.put("# homed r: r_min trips at 0.000 mm, now at 4.000 mm")
                     if 0 in self.home_axes:
                         self.out.put("# homed theta: theta_min trips at 0.000 deg, now at 2.000 deg")
                     self.out.put("ok")
@@ -410,6 +433,7 @@ class MegaLink:
         self.status_time = 0.0
         self.last_event = ""
         self.measured = None                    # the last MEASURE_T result
+        self.switch_test = self._new_switch_test()   # presses and releases seen per switch input
         self.done_count = 0
         self.alarm = None
         self.reboots = 0
@@ -435,6 +459,13 @@ class MegaLink:
         self._wait_ready()
         self.poller = threading.Thread(target=self._poll_loop, daemon=True)
         self.poller.start()
+
+    @staticmethod
+    def _new_switch_test():
+        return dict((n, {"presses": 0, "releases": 0, "last": None}) for n in SWITCH_NAMES)
+
+    def reset_switch_test(self):
+        self.switch_test = self._new_switch_test()
 
     # ----- background threads -----
     def _read_loop(self):
@@ -487,6 +518,12 @@ class MegaLink:
                 continue
             if line.startswith("#"):        # information from the Mega (homing, switch states)
                 self.log("< " + line)
+                m = re.match(r"# switch (\w+) (pressed|released)$", line)
+                if m and m.group(1) in self.switch_test:
+                    seen = self.switch_test[m.group(1)]
+                    seen["presses" if m.group(2) == "pressed" else "releases"] += 1
+                    seen["last"] = time.strftime("%H:%M:%S")
+                    continue
                 if line.startswith("# homed") or line.startswith("# not homed"):
                     self.last_event = line[2:]
                 m = re.match(r"# measured: theta_max trips at ([-\d.]+) deg, so the switches are ([-\d.]+) deg apart"
@@ -638,6 +675,14 @@ class MegaLink:
             raise LinkError(reply)
         self.send("I")
 
+    def set_motors(self, on, axis=None):
+        """MOTORS ON / OFF for both drivers, or one ("T" or "R"). Off un-homes the axis."""
+        if axis not in (None, "T", "R"):
+            raise LinkError("axis must be T or R")
+        reply = self.send("MOTORS %s%s" % ("ON" if on else "OFF", " " + axis if axis else ""))
+        if reply != "ok":
+            raise LinkError(reply)
+
     def tune(self, values=None):
         """TUNE: sets speed limits ({"theta_accel": 60, ...}, saved on the
         Mega), or with None goes back to the code's values. Then reads the
@@ -664,7 +709,7 @@ class MegaLink:
             "config_from_mega": self.config_from_mega, "firmware": self.firmware,
             "status": self.status, "status_age_s": round(age, 2) if age is not None else None,
             "last_event": self.last_event, "alarm": self.alarm, "reboots": self.reboots,
-            "measured": self.measured,
+            "measured": self.measured, "switch_test": self.switch_test,
             "stats": dict(self.stats, uptime_s=round(time.time() - self.stats["connected_at"])),
         }
 
@@ -1105,6 +1150,13 @@ class Handler(BaseHTTPRequestHandler):
                     if bad:
                         raise LinkError("unknown tuning value: " + ", ".join(bad))
                 s.need_idle().tune(values)
+                self._send(200, {"ok": True})
+            elif self.path == "/api/motors":
+                axis = body.get("axis")
+                s.need_idle().set_motors(bool(body.get("on")), None if axis in (None, "all") else str(axis))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/switch_test/reset":   # counters only, nothing moves
+                s.need_link().reset_switch_test()
                 self._send(200, {"ok": True})
             elif self.path == "/api/switches":
                 s.need_idle().set_switches(bool(body.get("on")))

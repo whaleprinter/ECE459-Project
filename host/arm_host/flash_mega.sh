@@ -1,8 +1,8 @@
 #!/bin/bash
 # Flashes a compiled sketch (.hex) onto the Mega from the Jetson.
 #   ./flash_mega.sh j_mega.ino.hex [port]
-# The port defaults to the first /dev/ttyACM*. The web page holds the port,
-# so it is stopped first and started again afterwards if it was running.
+# The port defaults to the first /dev/ttyACM*. The app holds the port, so it
+# is stopped first and started again (start.sh) afterwards if it was running.
 # avrdude lives in ~/arm/avrdude (the Arduino build for 64-bit ARM, copied
 # from the Mac: the Jetson has no internet).
 set -e
@@ -35,7 +35,7 @@ status=0
 
 if [ "$ui_was_running" = 1 ]; then
   echo "starting the web page again"
-  cd "$HOST_DIR" && (setsid nohup python3 -u arm_host.py ui > "$HOME/arm/arm_ui.log" 2>&1 < /dev/null &)
+  "$HOST_DIR/start.sh" || echo "the app did not start: run $HOST_DIR/start.sh" >&2
 fi
 if [ "$status" != 0 ]; then
   echo "FLASH FAILED (avrdude exit $status)" >&2

@@ -2,11 +2,11 @@
 
 To install, start and run the whole machine, see [docs/GUIDE.md](../../docs/GUIDE.md). Start it with `~/arm/arm_host/start.sh` on the Jetson. This file is the reference for the arm host itself.
 
-Drives the `j_mega` sketch (`Testing/jetson_track/j_mega`) over USB serial. Python 3.6, standard library only, so nothing to install on the Jetson.
+Drives the `j_mega` sketch (`firmware/j_mega`) over USB serial. Python 3.6, standard library only, so nothing to install on the Jetson.
 
 ## Setup (once)
 
-- Flash `Testing/jetson_track/j_mega/j_mega.ino` onto the Mega (Arduino IDE, board "Arduino Mega or Mega 2560").
+- Flash `firmware/j_mega/j_mega.ino` onto the Mega (Arduino IDE, board "Arduino Mega or Mega 2560").
 - Plug the Mega into the Jetson. It shows up as `/dev/ttyACM0`; your user is already in `dialout`.
 - Copy this folder to the Jetson from the Mac (repo root):
   `scp -r host/arm_host lalitha@192.168.55.1:~/arm/`
@@ -17,7 +17,7 @@ The Mega can stay plugged into the Jetson. avrdude (the Arduino project's build 
 
 ```
 CLI="/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli"
-"$CLI" compile --fqbn arduino:avr:mega --output-dir /tmp/j_mega_hex Testing/jetson_track/j_mega
+"$CLI" compile --fqbn arduino:avr:mega --output-dir /tmp/j_mega_hex firmware/j_mega
 scp /tmp/j_mega_hex/j_mega.ino.hex lalitha@192.168.55.1:~/arm/arm_host/
 ssh lalitha@192.168.55.1 'cd ~/arm/arm_host && ./flash_mega.sh j_mega.ino.hex'
 ```
@@ -26,14 +26,16 @@ A new flash resets the Mega: home again (or switches off and Set as homed) after
 
 ## Before moving: home
 
-Opening the serial port resets the Mega, which then knows no positions: every move is refused until its axis is homed. Place the carriage at r = 0 by hand (r has no switch yet), then press Home "Both" on the page (or send `HOME`). theta goes left to its switch, backs off, touches it again slowly and ends 2 deg off it; r takes its current position as 0. `HOME_T` / `HOME_R` (or the θ and r buttons) home one axis. STOP aborts homing.
+Opening the serial port resets the Mega, which then knows no positions: every move is refused until its axis is homed. Press Home "Both" on the page (or send `HOME`). r goes in to its switch first, then theta goes left to its switch; each backs off, touches it again slowly and ends 4 mm or 2 deg off it. `HOME_T` / `HOME_R` (or the θ and r buttons) home one axis. STOP aborts homing.
 
 **Without the limit switches** (taken out, for example): unplugged normally closed switches read as pressed, so homing and every θ move would stop with an alarm (the Mega's startup says when both θ switches read pressed). On the page:
 1. "Switches off" (two clicks): the Mega ignores the switches until it resets. Home θ is refused while they are off.
 2. Place the arm by hand, type where it is in the Override θ and r boxes, and "Set as homed" (two clicks). Nothing moves; both axes count as homed at that pose.
-Nothing stops θ at its ends while the switches are off: the soft limits (θ 2 to the θ max, r 0 to 144.59) are all that's left, and they are only right if the pose you typed is. "Switches on" (one click), or a reset, turns them back on.
+Nothing stops θ or r at their ends while the switches are off: the soft limits (θ 2 to the θ max, r 4 to 144.59) are all that's left, and they are only right if the pose you typed is. "Switches on" (one click), or a reset, turns them back on.
 
-r is measured from the center: place the carriage at the center before homing r. Its maximum is 144.59 mm.
+r is measured from where the r min switch trips (the inner end of the slide). It has no switch at the outer end: only the soft maximum, 144.59 mm, stops it there, and that number was measured before r had a switch, so check it.
+
+**Switch test** (Arm view): tap each switch by hand. The table shows what each input reads now and counts the taps; a switch passes once it has been seen pressed and released. Nothing moves, and it works with the switches off. The touch switch on the boom is listed too; the firmware only reports it for now.
 
 Once after homing (and again whenever the switches move): press "Sweep max". The arm goes right until the θ_max switch trips; the page shows where it tripped, how far apart the switches are, the middle of the sweep and the new θ maximum (2° short of the switch), saved on the Mega. It also shows the `#define TEMP_THETA_MAX_DEG` line to copy into `j_mega` if you want that value as the code's default. The θ max box with "Set" changes it by hand; "Code value" goes back to the value in the code.
 

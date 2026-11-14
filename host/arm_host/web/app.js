@@ -313,6 +313,67 @@ twoPress($("setHomed"), "Press again: skip homing", () => {
   act(async () => { await api("/api/set_homed", { theta: t, r }); ovEdited = false; notice(`Set as homed at θ ${t}°, r ${r} mm`); });
 });
 const switchesOff = () => cfg && cfg.switches === "off";
+// Motors: each button turns its driver on with one press, off with two
+// (the second within 4 s).
+let motorsNow = null;   // "theta,r", "theta", "r", "none", or null when the firmware doesn't say
+const motorIsOn = a => !!motorsNow && motorsNow.split(",").includes(a);
+[["motT", "T", "theta", "θ"], ["motR", "R", "r", "r"], ["motAll", "all", null, "Both"]].forEach(([id, axis, name, label]) => {
+  const on = () => name ? motorIsOn(name) : motorsNow !== "none";   // Both: off is offered while any is on
+  const b = $(id);
+  let timer = null;
+  const disarm = () => { clearTimeout(timer); delete b.dataset.armed; };
+  b.addEventListener("click", () => {
+    if (!on()) return act(() => api("/api/motors", { axis, on: true }));
+    if (!b.dataset.armed) {   // off takes two presses
+      b.dataset.armed = "1"; b.textContent = axis === "R" ? "Press again: r off" : "Press again: the arm can drop";
+      timer = setTimeout(disarm, 4000);
+      return;
+    }
+    disarm();
+    act(async () => { await api("/api/motors", { axis, on: false }); notice(`${label} motor${name ? "" : "s"} off. Home again after turning on.`); });
+  });
+  b.dataset.label = label; b.dataset.axisName = name || "";
+});
+function renderMotors(st, connected) {
+  motorsNow = connected && typeof st.motors === "string" ? st.motors : null;
+  for (const id of ["motT", "motR", "motAll"]) {
+    const b = $(id);
+    if (b.dataset.armed) continue;
+    const on = b.dataset.axisName ? motorIsOn(b.dataset.axisName) : motorsNow !== "none";
+    b.textContent = `${b.dataset.label} ${on ? "off" : "on"}`;
+  }
+  $("motInfo").textContent = !connected ? "" : motorsNow === null ? "This firmware cannot turn its motors off."
+    : `On now: ${{ "theta,r": "θ and r", theta: "θ only", r: "r only", none: "neither" }[motorsNow] || motorsNow}`;
+}
+// Switch test: one row per switch input the Mega reports. The pin comes from
+// the Mega's config line; the connector is the shield's label for that port.
+const SWITCHES = [["theta_min", "θ min", "J202"], ["theta_max", "θ max", "J203"], ["r_min", "r min", "J302"], ["touch", "Touch (boom)", "J303"]];
+$("swReset").onclick = () => act(() => api("/api/switch_test/reset", {}));
+let shownSw = "";
+function renderSwitchTest(st, connected, m) {
+  const seen = (m && m.switch_test) || {};
+  const live = !connected || typeof st.inputs !== "string" ? null : st.inputs.split(",");
+  const rows = SWITCHES.map(([key, label, conn]) => {
+    const pin = cfg ? cfg["pin_" + key] : undefined;
+    const c = seen[key] || { presses: 0, releases: 0 };
+    const fitted = pin === undefined || pin >= 0;
+    return { label, port: pin === undefined ? conn : fitted ? `${conn}, D${pin}` : "Not fitted",
+      now: !fitted || !live ? "—" : live.includes(key) ? "Pressed" : "Released", down: !!live && live.includes(key),
+      taps: c.presses, pass: c.presses > 0 && c.releases > 0 };
+  });
+  const key = JSON.stringify(rows);
+  if (key === shownSw) return;
+  shownSw = key;
+  const box = $("swTest"); box.textContent = "";
+  ["Switch", "Port", "Now", "Taps"].forEach(h => box.appendChild(el("span", "head", h)));
+  rows.forEach(r => {
+    box.appendChild(el("span", "", r.label)); box.appendChild(el("span", "dim", r.port));
+    box.appendChild(el("span", r.down ? "down" : "", r.now));
+    box.appendChild(el("span", r.pass ? "" : "dim", r.pass ? `${r.taps}, passed` : String(r.taps)));
+  });
+  const passed = rows.filter(r => r.pass).length;
+  $("swSummary").textContent = !connected ? "Not connected." : !live ? "This firmware does not report its switch inputs." : `${passed} of ${rows.length} passed`;
+}
 $("switches").addEventListener("click", () => { if (switchesOff()) act(() => api("/api/switches", { on: true })); });
 twoPress($("switches"), "Press again: switches off", () => {
   if (!switchesOff()) act(async () => { await api("/api/switches", { on: false }); notice("Limit switches off until the Mega resets"); });
@@ -513,10 +574,12 @@ function renderArm(s, f, st, connected, m) {
   for (const i of tuneInputs) if (!i.dataset.edited && document.activeElement !== i && cfg) i.value = cfg[i.dataset.tune] !== undefined ? cfg[i.dataset.tune] : "";
   if (!ovEdited && ![$("ovT"), $("ovR")].includes(document.activeElement)) {
     $("ovT").value = typeof st.theta === "number" && st.homed && st.homed.includes("theta") ? st.theta.toFixed(2) : (cfg ? cfg.theta_min : "");
-    $("ovR").value = typeof st.r === "number" && st.homed && st.homed.includes("r") ? st.r.toFixed(2) : 0;
+    $("ovR").value = typeof st.r === "number" && st.homed && st.homed.includes("r") ? st.r.toFixed(2) : (cfg ? cfg.r_min : "");
   }
   if (!$("switches").dataset.armed) $("switches").textContent = switchesOff() ? "Switches on" : "Switches off";
   if (!$("setHomed").dataset.armed) $("setHomed").textContent = "Set as homed";
+  renderMotors(st, connected);
+  renderSwitchTest(st, connected, m);
   const ms = m && m.measured;
   $("sweepInfo").textContent = !ms ? "" : `Swept at ${ms.time}: switch at ${ms.trip.toFixed(3)}°, ${ms.span.toFixed(3)}° apart, middle ${ms.middle.toFixed(3)}°` + (ms.theta_max !== undefined ? `, θ max ${ms.theta_max.toFixed(3)}°. In the code: #define TEMP_THETA_MAX_DEG ${ms.theta_max.toFixed(3)}f` : "");
   const r = state.runner;

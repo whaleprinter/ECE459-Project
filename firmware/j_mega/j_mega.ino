@@ -1,10 +1,18 @@
-/* j_mega: the Mega side of the Jetson track. Flash this one.
-   Everything from j1 to j4 (timer stepping, both axes together, a queue of
-   31 moves, planning over the whole queue) plus homing, limit switches,
-   stop and config. The Jetson host (host/arm_host) speaks this protocol.
+/* j_mega: the firmware for the Arduino Mega under the Mega Shield PCB.
+   Flash this one. Timer stepping of both axes together, a queue of 31
+   moves planned as a whole, homing, limit switches, stop and config. The
+   Jetson host (host/arm_host) speaks this protocol over USB serial.
+
+   Pins (Mega Shield, see docs/ARCHITECTURE.md and the PINS block below):
+                 EN    MS1   MS2   MS3   STEP  DIR   MIN        MAX
+     theta U201  D35   D53   D51   D49   D47   D45   D9  J202   D22 J203
+     r     U301  D23   D25   D27   D29   D31   D33   D10 J302   (none)
+     touch switch on the boom: D48 (J303, the board's "r MAX" port)
+     pump relay: D4 (held off; the page grab is not written yet)
 
    Host -> Mega, one line each (115200 baud), wait for "ok" or "err":
-     HOME                     home both axes (r first, then theta)
+     HOME                     home both axes on their switches (r first, so
+                              the carriage is in before theta sweeps)
      HOME_T, HOME_R           home one axis
      MEASURE_T                find the right theta switch (theta homed first)
                               and use the point 2 deg short of it as the theta
@@ -28,42 +36,61 @@
                               unplugged) / use them again; OFF lasts until
                               the next reset. While OFF, HOME and HOME_T are
                               refused for theta: use SET_HOMED
+     MOTORS OFF, MOTORS ON    turn both drivers off (the motors go limp and
+     MOTORS OFF T, MOTORS ON R  can be turned by hand) or on; with T or R, one
+                              axis. An axis that is turned off is no longer
+                              homed, and it cannot move, home or be set as
+                              homed until it is on again. Careful: with theta
+                              off nothing holds the arm up
    One character, handled at once, no Enter needed:
      ?                        status: S state=idle|run|homing|alarm theta= r=
                               queue= feed= speed= alarm= limits= homed=
+                              motors= (the axes whose drivers are on)
+                              inputs= (inputs lists every switch input that
+                              reads pressed right now, the touch switch too,
+                              even with SWITCHES OFF; "none" if none)
      !                        stop now and empty the queue (also stops homing)
    Mega -> host: "ready", "microstepping: ...", "config ...", "# ..." at
    startup; "ok" (queued, or finished for HOME, P, I, CLEAR), "err <reason>",
    "done" (queue empty and stopped), "stopped" (after !), "ALARM limit
    <switch>", "ALARM wrong_switch <switch>". Lines starting with "#" are
-   information only (homing progress, switch states).
+   information only (homing progress, switch states). Every switch input
+   reports its changes at any time, for the host's switch test:
+   "# switch <name> pressed" and "# switch <name> released".
 
    Homing. Nothing moves after power-up until its axis is homed; a move of
    an axis that isn't gets "err theta not homed". Positive theta moves the
    arm from the left side to the right side (seen from above, as the reader
-   sees the book). theta homes to theta_min, the switch on the left (pin 8):
-   fast toward it at HOME_SEEK_SPEED, back off HOME_BACKOFF, touch it again
-   slowly at HOME_TOUCH_SPEED, call that point THETA_HOME_DEG (0), and pull
-   off HOME_PULLOFF (ending at 2 deg). r is the distance from the center
-   (the pivot axis) and has no switch yet, so HOME_R makes the carriage's
-   current position r = 0: place it at the center by hand first. HOME
-   answers "ok" when it is finished, or "err home ..." (switch not found,
-   stuck, !, an alarm). A limit switch alarm un-homes its axis.
+   sees the book). Each axis homes to its MIN switch: fast toward it at
+   HOME_SEEK_SPEED, back off HOME_BACKOFF, touch it again slowly at
+   HOME_TOUCH_SPEED, call that point 0 (THETA_HOME_DEG, R_HOME_MM), and
+   pull off HOME_PULLOFF (ending at 2 deg, 4 mm). theta_min is the switch on
+   the left; r_min is at the inner end of the slide, so r is the distance
+   from where r_min trips. HOME answers "ok" when it is finished, or "err
+   home ..." (switch not found, stuck, !, an alarm). A limit switch alarm
+   un-homes its axis.
 
-   Limit switches: normally closed, between the pin and GND. theta has one
-   at each end of its sweep (theta_min pin 8 on the left, theta_max pin 9
-   on the right, equidistant from the machine's center line); r has none
-   yet. The theta maximum is TEMP_THETA_MAX_DEG until MEASURE_T has been
-   run once; after that the measured value is used (it is in the config
-   line, and MEASURE_T prints the middle of the sweep). During a move
-   each axis watches both of its switches:
+   Limit switches: normally closed, between the port's signal pin and GND.
+   The shield has a 10 k pull-up and a 1 k / 100 nF filter on each port, so
+   pressed (or unplugged, or a broken wire) reads HIGH. theta has one at
+   each end of its sweep; r has one at its inner end only, so only the soft
+   limit TEMP_R_MAX_MM stops r at its outer end. The theta maximum is
+   TEMP_THETA_MAX_DEG until MEASURE_T has been run once; after that the
+   measured value is used (it is in the config line, and MEASURE_T prints
+   the middle of the sweep). During a move
    - the switch it is heading for pressed: "ALARM limit <switch>"
    - the switch behind it pressed, or a switch it is moving away from that
      doesn't open within LIMIT_RELEASE_DEG: "ALARM wrong_switch <switch>",
-     which means the pins are the other way round
+     which means the ports are the other way round (or the motor turns the
+     wrong way)
    Either stops everything at once and refuses moves until CLEAR (then HOME
    again). A switch that isn't fitted must be -1: an unconnected normally
    closed input reads as pressed.
+
+   The touch switch (on the boom, pressed when the page grabber touches the
+   page) is not a limit: it never stops a move or raises an alarm. It is
+   only reported (inputs= and "# switch touch ...") until the page grab is
+   written.
 
    Careful: keep a hand near the power the first few times HOME runs, and
    leave at least 5 deg of free travel past each switch.  */
@@ -73,14 +100,32 @@
 #include <ctype.h>
 #include <EEPROM.h>
 
-// Define stepper motor connections:
-// theta motor: same pins as the original sketch
-#define THETA_DIR_PIN  2
-#define THETA_STEP_PIN 3
-// r (lead screw) motor: the second A4988
-#define R_DIR_PIN      4
-#define R_STEP_PIN     5
+// ======================= PINS =======================
+// The Mega Shield PCB. Every pin number in this sketch is in this block.
+// theta driver (U201)
+#define THETA_EN_PIN   35   // ENABLE, LOW = driver on (the shield pulls it HIGH during reset)
+#define THETA_MS1_PIN  53
+#define THETA_MS2_PIN  51
+#define THETA_MS3_PIN  49
+#define THETA_STEP_PIN 47
+#define THETA_DIR_PIN  45
+// r (lead screw) driver (U301)
+#define R_EN_PIN       23
+#define R_MS1_PIN      25
+#define R_MS2_PIN      27
+#define R_MS3_PIN      29
+#define R_STEP_PIN     31
+#define R_DIR_PIN      33
+// Switch ports, -1 = not fitted. All four are the shield's filtered ports
+// (10 k pull-up, 1 k, 100 nF on the board), read with plain INPUT.
+#define LIMIT_THETA_MIN_PIN  9   // J202: left end of the sweep (low angle), the theta home switch
+#define LIMIT_THETA_MAX_PIN 22   // J203: right end of the sweep
+#define LIMIT_R_MIN_PIN     10   // J302: carriage at the inner end, the r home switch
+#define LIMIT_R_MAX_PIN     -1   // no switch at the outer end (its port J303 carries the touch switch)
+#define TOUCH_PIN           48   // J303: on the boom, pressed when the page grabber touches the page
+#define PUMP_PIN        4   // relay K101, HIGH = pump on. Held LOW until the page grab is written
 #define LED_PIN        13   // blinks while moving
+// ====================================================
 
 #define AXIS_THETA 0
 #define AXIS_R     1
@@ -91,8 +136,8 @@
 // Set to 1 if an axis turns the wrong way (instead of swapping motor wires).
 // Aim for: +theta turns the arm counterclockwise seen from above,
 //          +r moves the carriage away from the pivot.
-#define THETA_DIR_INVERT 0
-#define R_DIR_INVERT     0
+#define THETA_DIR_INVERT 1   // 2026-11-14: reversed on the shield
+#define R_DIR_INVERT     1   // 2026-11-14: on the shield the r motor ran outward for -r
 
 // Design numbers (what the mechanism should be)
 #define FULL_STEPS_PER_REV 200
@@ -100,10 +145,9 @@
 #define THETA_ARM_TEETH    96
 #define LEAD_SCREW_LEAD_MM 8.0f    // carriage travel per screw revolution
 
-// Microstepping per axis: 1 (full), 2 (half), 4, 8 or 16. This must match
-// the A4988's MS1/MS2/MS3 pins (table below). If you wire those pins to the
-// Mega and fill in the *_MS*_PIN numbers, the sketch sets them for you;
-// leave them at -1 if the MS pins are wired by hand on the driver.
+// Microstepping per axis: 1 (full), 2 (half), 4, 8 or 16. The shield wires
+// each driver's MS1/MS2/MS3 to the Mega and the sketch sets them at
+// startup (table below), so there are no jumpers to match.
 //   steps  MS1  MS2  MS3        (unconnected = LOW, the A4988 pulls them down)
 //   1      LOW  LOW  LOW
 //   2      HIGH LOW  LOW
@@ -112,12 +156,6 @@
 //   16     HIGH HIGH HIGH
 #define THETA_MICROSTEPS   16
 #define R_MICROSTEPS       8       // 1/8: 200 steps/mm (quieter than half step)
-#define THETA_MS1_PIN      -1
-#define THETA_MS2_PIN      -1
-#define THETA_MS3_PIN      -1
-#define R_MS1_PIN          -1
-#define R_MS2_PIN          -1
-#define R_MS3_PIN          -1
 
 // Calibration factors from step 3, 1.0 = trust the design numbers
 #define THETA_CAL_FACTOR 0.9917f   // 2026-10-27: T 90 moved 90.5 to 91 deg, so 90 / 90.75
@@ -159,22 +197,17 @@
 
 // Soft limits for every move, in the homed frame: theta 0 is where the
 // theta_min switch trips (on the left; positive theta moves left to right),
-// r is the distance from the center (the pivot axis); HOME_R sets r = 0, so
-// place the carriage at the center first (r has no switch yet).
+// r 0 is where the r_min switch trips (at the inner end of the slide).
 #define TEMP_THETA_MIN_DEG 2.0f     // the pull-off point after homing, just off the switch
 #define TEMP_THETA_MAX_DEG 140.0f   // past 140 the theta gears skip when lifting the arm (2026-10-28; the switch was at 153.880). Used until MEASURE_T or TMAX saves one (TMAX alone goes back to this)
-#define TEMP_R_MIN_MM      0.0f
-#define TEMP_R_MAX_MM      144.59f  // furthest r from the center, measured 2026-10-28
+#define TEMP_R_MIN_MM      4.0f     // the pull-off point after homing, just off the switch
+#define TEMP_R_MAX_MM      144.59f  // CHECK: measured 2026-10-28 from a hand-placed zero, before r had a switch. Measure the travel from the r_min switch and correct this: nothing else stops r at its outer end
 #define LIMIT_TOL          0.01f    // deg or mm a target may be outside a limit (rounding), it is clamped
 #define THETA_MAX_LIMIT    thetaMaxLimit        // MEASURE_T and TMAX can change it
 
-// Limit switches (from step 8): pin numbers, -1 = not fitted. Wire each NC
-// switch between its pin and GND, the pins use the internal pull-ups.
-#define LIMIT_THETA_MIN_PIN 8    // left end of the sweep (low angle), the theta home switch
-#define LIMIT_THETA_MAX_PIN 9    // right end of the sweep
-#define LIMIT_R_MIN_PIN     -1   // carriage at the inner end, was 24
-#define LIMIT_R_MAX_PIN     -1   // carriage fully extended, was 25
+// Switches (pin numbers are in the PINS block at the top)
 #define LIMIT_NC            1    // 1 = normally closed (C + NC terminals), 0 = normally open (C + NO)
+#define SWITCH_DEBOUNCE_MS  5    // a change must hold this long before "# switch ..." reports it
 // A switch the arm is moving away from must open within this distance;
 // if it doesn't, it isn't really behind the arm (pins swapped), so stop.
 #define LIMIT_RELEASE_DEG   4.0f
@@ -182,17 +215,17 @@
 
 // Homing: each axis goes fast toward its home switch, backs off when it
 // hits it, touches it again slowly, takes its position from that touch and
-// pulls off. An axis whose home switch is not fitted (r for now) is homed
-// where it stands instead: place it by hand, then HOME_R.
+// pulls off. An axis whose home switch is not fitted, or with SWITCHES OFF,
+// is homed where it stands instead: place it by hand first.
 #define THETA_HOME_DIR     -1      // toward theta_min, the left switch
-#define R_HOME_DIR         1       // toward r_max (fully extended), once r has switches
+#define R_HOME_DIR         -1      // toward r_min, the inner end of the slide
 #define THETA_HOME_DEG     0.0f    // theta where the home switch trips
-#define R_HOME_MM          0.0f    // r where the home switch trips, or where HOME_R is sent without one
+#define R_HOME_MM          0.0f    // r where the home switch trips
 //                                   theta (deg)  r (mm)
-const float HOME_SEEK_SPEED[2]  = {  15.0f,       5.0f };   // fast search, per second
+const float HOME_SEEK_SPEED[2]  = {  15.0f,      10.0f };   // fast search, per second
 const float HOME_TOUCH_SPEED[2] = {   2.0f,       1.0f };   // slow second touch, per second
 const float HOME_BACKOFF[2]     = {   3.0f,       3.0f };   // back off after the fast hit
-const float HOME_PULLOFF[2]     = {   2.0f,       2.0f };   // final distance off the switch
+const float HOME_PULLOFF[2]     = {   2.0f,       4.0f };   // final distance off the switch
 const float HOME_CLEAR[2]       = {   8.0f,       8.0f };   // already on the switch: move off it this far first
 const float HOME_SEARCH[2]      = { 200.0f,     220.0f };   // give up if no switch within this
 
@@ -233,6 +266,7 @@ static_assert(R_SPEED_MM_S * R_STEPS_PER_MM < STEP_TICK_HZ / 2, "r speed is abov
 
 const int dirPin[2]  = { THETA_DIR_PIN, R_DIR_PIN };
 const int stepPin[2] = { THETA_STEP_PIN, R_STEP_PIN };
+const int enablePin[2] = { THETA_EN_PIN, R_EN_PIN };
 const bool dirInvert[2] = { THETA_DIR_INVERT, R_DIR_INVERT };
 const float stepsPerUnit[2] = { THETA_STEPS_PER_DEG, R_STEPS_PER_MM };
 // The tuning in use, per axis (TUNE changes it, see setTune)
@@ -286,8 +320,14 @@ int8_t curSign[2];
 
 // Limit switch k belongs to axis k / 2: k even = its low end, k odd = its high end
 #define NO_SWITCH 0xFF
-const int limitPin[4] = { LIMIT_THETA_MIN_PIN, LIMIT_THETA_MAX_PIN, LIMIT_R_MIN_PIN, LIMIT_R_MAX_PIN };
-const char *const limitName[4] = { "theta_min", "theta_max", "r_min", "r_max" };
+// Input 4 is the touch switch: reported, never a limit.
+#define INPUT_COUNT 5
+#define TOUCH_INPUT 4
+const int limitPin[INPUT_COUNT] = { LIMIT_THETA_MIN_PIN, LIMIT_THETA_MAX_PIN, LIMIT_R_MIN_PIN, LIMIT_R_MAX_PIN, TOUCH_PIN };
+const char *const limitName[INPUT_COUNT] = { "theta_min", "theta_max", "r_min", "r_max", "touch" };
+bool inputState[INPUT_COUNT];              // debounced, for the "# switch ..." reports
+bool inputRaw[INPUT_COUNT];
+unsigned long inputChangeMs[INPUT_COUNT];
 volatile uint8_t *limitReg[4];
 uint8_t limitMask[4];          // 0 = not fitted, or SWITCHES OFF
 bool switchesOff = false;      // SWITCHES OFF: every switch ignored until SWITCHES ON or a reset
@@ -313,6 +353,7 @@ unsigned long lastBlinkMs = 0;
 bool moving = false;
 bool alarmOn = false;
 bool homed[2] = { false, false };   // nothing moves until its axis is homed
+bool motorOn[2] = { true, true };   // MOTORS OFF turns a driver off (ENABLE high)
 enum { H_IDLE, H_START, H_CLEAR, H_SEEK, H_BACKOFF, H_TOUCH, H_PULLOFF };
 uint8_t homeState = H_IDLE;
 uint8_t homeAxes[2], homeAxisCount = 0, homeIdx = 0;   // the axes being homed, in order
@@ -364,6 +405,8 @@ void setMicrostepPins(int axis) {
 
 void initAxis(int axis) {
   setMicrostepPins(axis);
+  pinMode(enablePin[axis], OUTPUT);
+  digitalWrite(enablePin[axis], LOW);   // driver on: the motors hold from here on
   pinMode(stepPin[axis], OUTPUT);
   pinMode(dirPin[axis], OUTPUT);
   digitalWrite(stepPin[axis], LOW);
@@ -378,7 +421,7 @@ void initAxis(int axis) {
 void initLimit(int sw) {
   limitMask[sw] = 0;
   if (limitPin[sw] < 0) return;
-  pinMode(limitPin[sw], INPUT_PULLUP);
+  pinMode(limitPin[sw], INPUT);   // the shield has the pull-up
   limitReg[sw] = portInputRegister(digitalPinToPort(limitPin[sw]));
   limitMask[sw] = digitalPinToBitMask(limitPin[sw]);
 }
@@ -387,6 +430,40 @@ static inline bool limitPressed(int sw) {
   if (limitMask[sw] == 0) return false;
   bool high = (*limitReg[sw] & limitMask[sw]) != 0;
   return high == (LIMIT_NC != 0);   // NC: pressing opens the contact and the pull-up wins
+}
+
+// What a switch input reads right now, whether or not it is in use as a
+// limit (SWITCHES OFF only stops the limits acting, not this). loop() only.
+static bool inputPressed(int i) {
+  if (limitPin[i] < 0) return false;
+  return (digitalRead(limitPin[i]) == HIGH) == (LIMIT_NC != 0);
+}
+
+void initInputs() {
+  if (TOUCH_PIN >= 0) pinMode(TOUCH_PIN, INPUT);
+  for (int i = 0; i < INPUT_COUNT; i++) {
+    inputState[i] = inputRaw[i] = inputPressed(i);
+    inputChangeMs[i] = millis();
+  }
+}
+
+// Reports every change of a switch input once it has held SWITCH_DEBOUNCE_MS:
+// "# switch theta_min pressed". The host's switch test counts these.
+void serviceInputs() {
+  unsigned long now = millis();
+  for (int i = 0; i < INPUT_COUNT; i++) {
+    if (limitPin[i] < 0) continue;
+    bool raw = inputPressed(i);
+    if (raw != inputRaw[i]) {
+      inputRaw[i] = raw;
+      inputChangeMs[i] = now;
+    } else if (raw != inputState[i] && now - inputChangeMs[i] >= SWITCH_DEBOUNCE_MS) {
+      inputState[i] = raw;
+      Serial.print("# switch ");
+      Serial.print(limitName[i]);
+      Serial.println(raw ? " pressed" : " released");
+    }
+  }
 }
 
 // The switch an axis homes to (fitted or not)
@@ -712,6 +789,17 @@ void printStatus() {
   else if (homed[AXIS_THETA]) Serial.print("theta");
   else if (homed[AXIS_R]) Serial.print("r");
   else Serial.print("none");
+  Serial.print(" motors=");
+  Serial.print(motorOn[AXIS_THETA] ? (motorOn[AXIS_R] ? "theta,r" : "theta") : motorOn[AXIS_R] ? "r" : "none");
+  Serial.print(" inputs=");
+  any = false;
+  for (int i = 0; i < INPUT_COUNT; i++) {
+    if (!inputPressed(i)) continue;
+    if (any) Serial.print(",");
+    Serial.print(limitName[i]);
+    any = true;
+  }
+  if (!any) Serial.print("none");
   Serial.println();
 }
 
@@ -747,20 +835,27 @@ void printConfig() {
   Serial.print(" theta_home=");
   Serial.print(limitMask[homeSwitch(AXIS_THETA)] ? "switch" : "manual");
   Serial.print(" r_home=");
-  Serial.println(limitMask[homeSwitch(AXIS_R)] ? "switch" : "manual");
+  Serial.print(limitMask[homeSwitch(AXIS_R)] ? "switch" : "manual");
+  for (int i = 0; i < INPUT_COUNT; i++) {   // the Mega pin of each switch input, -1 = not fitted
+    Serial.print(" pin_");
+    Serial.print(limitName[i]);
+    Serial.print("=");
+    Serial.print(limitPin[i]);
+  }
+  Serial.println();
 }
 
 // "# switches: theta_min released, theta_max not fitted, ..." (startup)
 void printSwitches() {
   if (switchesOff) {
-    Serial.println("# switches: OFF (SWITCHES OFF), nothing stops theta at its ends");
+    Serial.println("# switches: OFF (SWITCHES OFF), nothing stops theta or r at their ends");
     return;
   }
   Serial.print("# switches:");
-  for (int sw = 0; sw < 4; sw++) {
+  for (int sw = 0; sw < INPUT_COUNT; sw++) {
     Serial.print(sw ? ", " : " ");
     Serial.print(limitName[sw]);
-    Serial.print(limitMask[sw] == 0 ? " not fitted" : limitPressed(sw) ? " PRESSED" : " released");
+    Serial.print(limitPin[sw] < 0 ? " not fitted" : inputPressed(sw) ? " PRESSED" : " released");
   }
   Serial.println();
 }
@@ -851,6 +946,29 @@ void setSwitches(bool on) {
   Serial.println("ok");
 }
 
+// MOTORS ON|OFF [T|R]: the driver's ENABLE pin. A motor that is off can be
+// turned by hand, so its axis is no longer homed.
+void setMotors(const char *p) {
+  while (*p == ' ') p++;
+  bool on;
+  if (strncmp(p, "ON", 2) == 0) { on = true; p += 2; }
+  else if (strncmp(p, "OFF", 3) == 0) { on = false; p += 3; }
+  else { Serial.println("err MOTORS ON|OFF, then T or R for one axis"); return; }
+  while (*p == ' ') p++;
+  bool pick[2] = { *p == '\0' || *p == 'T', *p == '\0' || *p == 'R' };
+  if ((!pick[0] && !pick[1]) || (*p != '\0' && p[1] != '\0')) { Serial.println("err MOTORS ON|OFF, then T or R for one axis"); return; }
+  for (int a = 0; a < 2; a++) {
+    if (!pick[a] || motorOn[a] == on) continue;
+    motorOn[a] = on;
+    digitalWrite(enablePin[a], on ? LOW : HIGH);
+    if (!on) homed[a] = false;
+    Serial.print("# ");
+    Serial.print(axisName[a]);
+    Serial.println(on ? " motor on (not homed: home it before moving)" : " motor OFF: it turns freely and is no longer homed");
+  }
+  Serial.println("ok");
+}
+
 // SET_HOMED T <deg> R <mm>: the manual override. The axes named are homed
 // where they stand, at the values given; nothing moves.
 void setHomed(char *p) {
@@ -877,6 +995,9 @@ void setHomed(char *p) {
   }
   if (!has[0] && !has[1]) { Serial.println("err SET_HOMED takes T <deg> and/or R <mm>"); return; }
   for (int a = 0; a < 2; a++) {
+    if (has[a] && !motorOn[a]) { motorOffError(a); return; }
+  }
+  for (int a = 0; a < 2; a++) {
     if (!has[a]) continue;
     setAxisPosition(a, constrain(v[a], lo[a], hi[a]));
     homed[a] = true;
@@ -887,6 +1008,12 @@ void setHomed(char *p) {
     Serial.println();
   }
   Serial.println("ok");
+}
+
+void motorOffError(int a) {
+  Serial.print("err ");
+  Serial.print(axisName[a]);
+  Serial.println(" motor is off, send MOTORS ON");
 }
 
 void startHoming(bool theta, bool r) {
@@ -1181,6 +1308,8 @@ void processCommand(char *command) {
     if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
     if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
     if (switchesOff && !homeR) { Serial.println("err switches are off: SWITCHES ON, or set theta by hand with SET_HOMED"); return; }
+    if (!homeT && !motorOn[AXIS_R]) { motorOffError(AXIS_R); return; }
+    if (!homeR && !motorOn[AXIS_THETA]) { motorOffError(AXIS_THETA); return; }
     startHoming(!homeR, !homeT);   // "ok" when it is finished
     return;
   }
@@ -1188,6 +1317,11 @@ void processCommand(char *command) {
     if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
     if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
     setHomed(command + 9);
+    return;
+  }
+  if (strncmp(command, "MOTORS", 6) == 0 && (command[6] == ' ' || command[6] == '\0')) {
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    setMotors(command + 6);
     return;
   }
   if (strcmp(command, "SWITCHES OFF") == 0 || strcmp(command, "SWITCHES ON") == 0) {
@@ -1198,7 +1332,7 @@ void processCommand(char *command) {
   if (strcmp(command, "MEASURE_T") == 0) {
     if (alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
     if (!homed[AXIS_THETA]) { Serial.println("err theta not homed, send HOME or HOME_T"); return; }
-    if (limitMask[AXIS_THETA * 2 + 1] == 0) { Serial.println("err theta_max switch not fitted (LIMIT_THETA_MAX_PIN)"); return; }
+    if (limitMask[AXIS_THETA * 2 + 1] == 0) { Serial.println(switchesOff ? "err switches are off: SWITCHES ON first" : "err theta_max switch not fitted (LIMIT_THETA_MAX_PIN)"); return; }
     if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
     homeAxes[0] = AXIS_THETA;
     homeAxisCount = 1;
@@ -1262,6 +1396,8 @@ void processCommand(char *command) {
     }
   }
 
+  if (hasTheta && !motorOn[AXIS_THETA]) { motorOffError(AXIS_THETA); return; }
+  if (hasR && !motorOn[AXIS_R]) { motorOffError(AXIS_R); return; }
   if (hasTheta && !homed[AXIS_THETA]) {
     Serial.println("err theta not homed, send HOME or HOME_T");
     return;
@@ -1343,8 +1479,11 @@ void pollSerial() {
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
+  digitalWrite(PUMP_PIN, LOW);
+  pinMode(PUMP_PIN, OUTPUT);     // pump off
   for (int axis = 0; axis < 2; axis++) initAxis(axis);
   for (int sw = 0; sw < 4; sw++) initLimit(sw);
+  initInputs();
   loadThetaMax();
   loadTune();
 
@@ -1371,7 +1510,7 @@ void setup() {
   printSwitches();
   if (limitPressed(0) && limitPressed(1))
     Serial.println("# theta_min and theta_max both read pressed: switches unplugged? SWITCHES OFF ignores them");
-  Serial.println("# not homed: place r by hand, then HOME (both axes), or HOME_T / HOME_R (or SET_HOMED by hand)");
+  Serial.println("# not homed: HOME (r to its switch, then theta), or HOME_T / HOME_R (or SET_HOMED by hand)");
 }
 
 void loop() {
@@ -1379,4 +1518,5 @@ void loop() {
   pollSerial();
   serviceMotion();
   serviceHoming();
+  serviceInputs();
 }

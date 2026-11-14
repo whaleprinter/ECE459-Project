@@ -153,10 +153,10 @@
           <p class="note" id="mWarn" style="margin-top: 8px; color: var(--accent);"></p>
           <h2 class="h-title sec">Home</h2>
           <div class="row" style="gap: 8px;">
-            <button class="btn small" id="homeAll" data-move title="r where it stands, then θ to its left switch">Both</button>
+            <button class="btn small" id="homeAll" data-move title="r in to its switch first, then θ to its left switch">Both</button>
             <button class="btn small" id="homeT" data-move>θ</button>
-            <button class="btn small" id="homeR" data-move title="r has no switch: its current position becomes 0">r</button>
-            <button class="btn small" id="home" data-move title="θ just off its home switch, r to 0">To start</button>
+            <button class="btn small" id="homeR" data-move title="r in to its switch at the inner end">r</button>
+            <button class="btn small" id="home" data-move title="θ and r just off their home switches">To start</button>
             <button class="btn small" id="clearAlarm" data-move>Clear alarm</button>
           </div>
           <h3 class="h-sub sec-s">By hand</h3>
@@ -175,6 +175,18 @@
             <button class="btn small" id="resetTmax" data-move>Code value</button>
           </div>
           <p class="note" id="sweepInfo" style="margin-top: 8px;"></p>
+          <h2 class="h-title sec">Motors</h2>
+          <p class="note" style="margin-bottom: 8px;">A motor that is off turns freely by hand and loses its homing. With θ off, nothing holds the arm up.</p>
+          <div class="row" style="gap: 8px;">
+            <button class="btn small" id="motT" data-move>θ off</button>
+            <button class="btn small" id="motR" data-move>r off</button>
+            <button class="btn small" id="motAll" data-move>Both off</button>
+          </div>
+          <p class="note" id="motInfo" style="margin-top: 8px;"></p>
+          <h2 class="h-title sec">Switch test</h2>
+          <p class="note" style="margin-bottom: 8px;">Tap each switch by hand. Nothing moves, and it works with the switches off. A switch passes once it has been seen pressed and released.</p>
+          <div class="swtest" id="swTest"></div>
+          <div class="row" style="margin-top: 10px; gap: 8px;"><button class="btn small" id="swReset">Reset counts</button><span class="note" id="swSummary"></span></div>
           <h2 class="h-title sec">Move</h2>
           <div class="row"><span class="label">Feed</span><input type="range" id="feed" min="5" max="100" step="5" value="100" aria-label="Feed percent"><span id="feedVal">100%</span></div>
           <div class="jog" style="margin-top: 8px;">

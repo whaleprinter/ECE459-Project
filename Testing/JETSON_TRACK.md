@@ -1,5 +1,7 @@
 # Jetson track: smooth motion from the Jetson
 
+> **History.** This is the record of the breadboard build. The sketches it names are now in `archive/breadboard/` and use the breadboard pins. The firmware in use is `firmware/j_mega`, on the Mega Shield: see `docs/ARCHITECTURE.md`.
+
 Started 2026-10-27 on branch `jetson-motion`. This replaces steps 12 to 15 and 17 of `BUILD_PLAN.md` for now. Steps 8 to 11 (switches, homing) wait until the limit switches are installed.
 
 ## Starting point

@@ -37,12 +37,12 @@ class Rig(unittest.TestCase):
         self.turn_file = os.path.join(self.dir, "turn_path.csv")
         if self.with_turn:
             with open(self.turn_file, "w") as f:
-                f.write("60,20\n60,0\n")
+                f.write("60,20\n60,4\n")
         self.lines = []
         self.link = arm_host.MegaLink(fake=True, log=self.lines.append)
         self.runner = arm_host.PathRunner(self.link)
-        self.link.set_homed(10.0, 0.0)
-        self.link.send("SET_HOMED T 10 R 0")
+        self.link.set_homed(10.0, 4.0)
+        self.link.send("SET_HOMED T 10 R 4")
         self.sup = Supervisor(lambda: self.link, lambda: self.runner,
                               CamClient("http://127.0.0.1:%d" % self.server.server_address[1]),
                               self.lines.append, arm_host.read_path_file, self.turn_file, settle_s=0.05)
@@ -138,7 +138,7 @@ class Owner(Rig):
         self.sup.gate()
 
     def test_moving_arm_refuses(self):
-        self.link.move(100, 0)
+        self.link.move(100, 4)
         self.assertTrue(wait(lambda: self.link.status.get("state") == "run"))
         time.sleep(arm_host_claim())
         with self.assertRaises(Busy):

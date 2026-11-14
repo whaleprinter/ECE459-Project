@@ -1,5 +1,7 @@
 # Polar arm: build plan
 
+> **History.** This is the record of the breadboard build. The sketches it names are now in `archive/breadboard/` and use the breadboard pins. The firmware in use is `firmware/j_mega`, on the Mega Shield: see `docs/ARCHITECTURE.md`.
+
 Goal: Jetson sends toolpath points, the Arduino Mega moves two steppers (theta + r) so the tool follows the path inside the book sweep.
 
 How we work:

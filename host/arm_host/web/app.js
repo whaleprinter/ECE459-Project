@@ -234,12 +234,13 @@ function shape(kind) {
 
 // ---------- moving between views ----------
 function go(name) {
-  screen_ = ["run", "arm", "camera", "results", "system"].includes(name) ? name : "run";
+  screen_ = ["run", "arm", "turn", "camera", "results", "system"].includes(name) ? name : "run";
   document.querySelectorAll("[data-view]").forEach(v => { v.hidden = v.dataset.view !== screen_; });
   document.querySelectorAll("[data-go]").forEach(b => b.classList.toggle("on", b.dataset.go === screen_));
   if (location.hash.slice(1) !== screen_) history.replaceState(null, "", "#" + screen_);
   if (screen_ === "results") loadResults();
   if (screen_ === "arm") draw();
+  if (screen_ === "turn") drawTurn();
   feedLive();
 }
 document.querySelectorAll("[data-go]").forEach(b => { b.onclick = () => go(b.dataset.go); });
@@ -542,7 +543,7 @@ function renderRun(s, f, st, connected) {
     const box = $("turns"); box.textContent = "";
     s.turns.forEach(t => { const r = el("div", "list-row" + (t.flag ? " flag" : "")); r.appendChild(el("span", "", "Turn " + t.n)); r.appendChild(el("span", "", "pp. " + t.pages)); r.appendChild(el("span", "", t.text)); box.appendChild(r); });
   }
-  $("pMode").textContent = s.mode === "arm" ? "By the arm" : "By hand: no turn path is set up yet";
+  $("pMode").textContent = s.mode === "arm" ? "By the arm" : "By hand: tick Use for session turns under Turn";
   $("pArm").textContent = !connected ? "Not connected" : f.latched ? "Stopped" : (st.homed === "theta,r" ? "Homed" : "Not homed") + ", " + (st.state || "—");
   $("pPos").textContent = typeof st.theta === "number" ? `θ ${st.theta.toFixed(1)}°, r ${st.r.toFixed(1)} mm` : "—";
   $("pCam").textContent = state.camera_ok ? "Answering" : "Not answering";
@@ -588,7 +589,7 @@ function renderArm(s, f, st, connected, m) {
     $("progressText").textContent = r.running ? `Queued ${r.sent} of ${r.total}` : r.error ? `Failed: ${r.error}` : r.finished ? `Done in ${r.seconds} s` : `Stopped after ${r.sent} of ${r.total}`;
   }
   // Locked here for clarity; the server refuses these anyway.
-  const locked = f.latched || active || s.busy || running();
+  const locked = f.latched || active || s.busy || running() || !!(state.turn && (state.turn.running || state.turn.parking || state.turn.probing));
   document.querySelectorAll("[data-move]").forEach(b => { b.disabled = locked || (!connected && !["connect"].includes(b.id)); });
   document.querySelectorAll("[data-cam]").forEach(b => { b.disabled = active || s.busy || !state.camera_ok; });
 }
@@ -629,6 +630,7 @@ function render() {
   renderRun(s, f, st, connected);
   renderArm(s, f, st, connected, m);
   renderSystem(st, connected, m);
+  renderTurn(s, f, st, connected);
   if (screen_ === "arm") draw();
 }
 async function poll() {
@@ -643,5 +645,5 @@ async function poll() {
   setPts([]);
   go(location.hash.slice(1) || "run");
   setInterval(poll, 400);
-  window.addEventListener("resize", draw);
+  window.addEventListener("resize", () => { draw(); drawTurn(); });
 })();

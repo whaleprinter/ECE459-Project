@@ -35,6 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import book  # noqa: E402
+import camera  # noqa: E402
 import pagenum  # noqa: E402
 import results  # noqa: E402
 from camera import Camera  # noqa: E402
@@ -63,18 +64,33 @@ def _open_camera(args):
 
 
 def _frame(args, cam=None):
+    """A full-size still (or --image)."""
     if getattr(args, "image", None):
         img = cv2.imread(args.image)
         if img is None:
             raise SystemExit("cannot read " + args.image)
         return img
     if cam is not None:
-        return cam.still()
+        return cam.still(full=True)
     c = _open_camera(args)
     try:
-        return c.still()
+        return c.still(full=True)
     finally:
         c.close()
+
+
+def lock_for_book(cam, calib, log=None):
+    """Book calibration's camera step: auto exposure and white balance settle
+    on the book and are locked, then the focus is swept on the pages.
+    Returns the locked settings."""
+    cam.lock()
+    det = book.detect(cam.still(), {k: v for k, v in calib.items() if k not in ("book", "roi", "paper", "background")})
+    region = None
+    if det.get("page_quad"):
+        x, y, w, h = cv2.boundingRect(np.array(det["page_quad"], np.float32))
+        region = (x + w // 8, y + h // 8, 3 * w // 4, 3 * h // 4)  # the text, not the page edges
+    cam.focus_sweep(region, log=log)
+    return cam.settings()
 
 
 def _current_session(create_args=None):
@@ -124,7 +140,7 @@ def calibrate_book(img, calib, width_mm=None, single=False, cam_settings=None, f
     if width_mm:
         calib["px_per_mm"] = round(det["size_px"][0] / float(width_mm), 4)
     book.save_calib(calib, CALIB_PATH)
-    cv2.imwrite(os.path.join(calib["_dir"], "book_calibration.jpg"), book.draw(img, det))
+    cv2.imwrite(os.path.join(calib["_dir"], "book_calibration.jpg"), book.draw(img, det))  # work size
     spread, _ = book.crop_pages(img, det)
     cv2.imwrite(os.path.join(calib["_dir"], "book_spread.jpg"), spread)
     return {"detection": det, "flip": bool(flip), "flip_how": how,
@@ -239,25 +255,44 @@ def serve(args):
     cam = _open_camera(args)
     lock = threading.Lock()
     capture_lock = threading.Lock()  # capture() writes the tracker and PDF: one at a time
-    latest = {"frame": cam.frame(), "n": 0}
+    # The grab thread only keeps the newest raw frame (JPEG bytes, cheap);
+    # frames are decoded when someone looks (~0.3 s each at 16 MP).
+    latest = {"raw": cam.read_raw(), "n": 0, "view": None, "view_n": -1}
     state = {"session": None}
 
     def grab():
         while True:
-            with lock:
-                f = cam.frame()
-            latest["frame"], latest["n"] = f, latest["n"] + 1
+            try:
+                with lock:
+                    raw = cam.read_raw()
+            except RuntimeError:
+                time.sleep(0.5)  # unplugged? keep the page up and say so
+                latest["error"] = "camera read failed"
+                continue
+            latest.pop("error", None)
+            latest["raw"], latest["n"] = raw, latest["n"] + 1
 
     threading.Thread(target=grab, daemon=True).start()
 
-    def still():
-        n = latest["n"] + 3  # skip what was already in flight
-        total, count = 0.0, 0
-        while count < 6:     # averaging cuts the noise on tiny page numbers
+    def view_frame():
+        """The newest frame at work size (decoded once per new frame)."""
+        n, raw = latest["n"], latest["raw"]
+        if latest["view_n"] != n:
+            latest["view"], latest["view_n"] = camera.to_work(cam.decode(raw)), n
+        return latest["view"]
+
+    def still(full=True):
+        """Averaged fresh frames: full size for reading, work size for calibration."""
+        need = 3 if full else 6
+        n = latest["n"] + 2  # skip what was already in flight
+        frames = []
+        while len(frames) < need:
             while latest["n"] < n:
                 time.sleep(0.02)
-            total, count, n = total + latest["frame"].astype(np.float32), count + 1, latest["n"] + 1
-        return (total / count).astype(np.uint8)
+            f = cam.decode(latest["raw"])
+            frames.append(f if full else camera.to_work(f))
+            n = latest["n"] + 1
+        return camera.average(frames)
 
     def session():
         if state["session"] is None:
@@ -282,10 +317,10 @@ def serve(args):
         if name == "searchable":
             return Session(SESSIONS, calib, body["session"]).finish(ocr=True)
         if name == "calibrate_background":
-            return calibrate_background([still() for _ in range(5)], calib)
+            return calibrate_background([still(full=False) for _ in range(5)], calib)
         if name == "calibrate_book":
-            with lock:  # let auto exposure settle on the book, then keep it
-                settings = cam.lock()
+            with lock:  # let auto exposure settle on the book, keep it, focus on the pages
+                settings = lock_for_book(cam, calib)
             return calibrate_book(still(), calib, body.get("width_mm"), cam_settings=settings,
                                   flip=body.get("flip"))
         if name == "read":
@@ -334,12 +369,16 @@ def serve(args):
                 s = session()
                 return self._send(200, (PAGE % json.dumps(s.status() if s else {}, indent=1)).encode(),
                                   "text/html; charset=utf-8")
-            if path in ("/view.jpg", "/raw.jpg"):
-                img = latest["frame"]
+            if path in ("/view.jpg", "/raw.jpg", "/full.jpg"):
+                if path == "/full.jpg":  # the whole 16 MP frame, for checking focus
+                    img = cam.decode(latest["raw"])
+                else:
+                    img = view_frame()
                 if path == "/view.jpg":
                     det = book.detect(img, _calib())
-                    img = book.draw(img, det, ["mean %.0f" % img.mean()])
-                return self._send(200, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes(),
+                    img = book.draw(img, det, ["mean %.0f" % img.mean()] + ([latest["error"]] if latest.get("error") else []))
+                q = 92 if path == "/full.jpg" else 75
+                return self._send(200, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])[1].tobytes(),
                                   "image/jpeg")
             if path == "/tune" or path.startswith("/tune/"):
                 import tune
@@ -479,7 +518,7 @@ def selftest(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cam", type=int, default=0)
+    ap.add_argument("--cam", type=int, default=None, help="/dev/videoN (default: the first camera found)")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("snap")
     p.add_argument("-o", "--out")
@@ -530,7 +569,7 @@ def main():
                 frames = [cv2.imread(args.image)]
             else:
                 cam = _open_camera(args)
-                frames = [cam.still() for _ in range(5)]
+                frames = [cam.still() for _ in range(5)]  # work size, like detection
                 cam.close()
             _print(calibrate_background(frames, calib))
         else:
@@ -539,8 +578,8 @@ def main():
                                       flip={"auto": None, "up": False, "down": True}[args.flip]))
             else:
                 cam = Camera(args.cam)
-                settings = cam.lock()
-                img = cam.still()
+                settings = lock_for_book(cam, calib, log=print)
+                img = cam.still(full=True)
                 cam.close()
                 _print(calibrate_book(img, calib, args.width_mm, args.single, cam_settings=settings,
                                       flip={"auto": None, "up": False, "down": True}[args.flip]))

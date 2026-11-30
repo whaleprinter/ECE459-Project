@@ -72,7 +72,7 @@ Toolpath files: one point per line, `theta,r` or `theta,r,feed` (degrees, mm, pe
 
 `arm_host.py ui` serves one app for the arm and the book camera, at http://192.168.55.1:8000 (the main screen) and http://192.168.55.1:8000/console (the small console screen, 800 x 480, also opened by "Pop out console"). `bookcam.py serve` must be running too: it stays a separate process so a slow page read can never delay the stop, and this app reaches it at `--cam` (default http://192.168.55.1:8001). The pages are in `web/`.
 
-Views: Run (session, timer, live view), Arm (below), Camera (calibration, setup check, reading numbers), Results (scans, corrections, PDFs), System (connection, Jetson, link, log, raw commands).
+Views: Run (session, timer, live view), Arm (below), Turn (the page turn: drawing, parameters, step through, pump), Camera (calibration, setup check, reading numbers), Results (scans, corrections, PDFs), System (connection, Jetson, link, log, raw commands).
 
 **The emergency stop is software.** It sends `!` over USB, so it needs the Jetson, the host and the USB link all working, and it does not cut power. When the link is lost the console says the stop cannot reach the arm. The Mega has no enable pin, so the motors stay powered and hold weakly; cutting 12 V would let the arm drop.
 
@@ -83,7 +83,11 @@ Views: Run (session, timer, live view), Arm (below), Camera (calibration, setup 
 
 **The session.** Cycle: turn, settle, capture, read, wait for the timer. The timer starts when the page has landed. Pause takes effect between turns, because the Mega has no feed hold. To stop mid-turn, use the emergency stop. Events a person must answer hold the session: no book, no turn, extra sheets, wrong position, a failed turn, three unsure readings in a row, a Mega restart, a lost link. If no screen polls for 6 s the session pauses, or the arm stops if it is mid-turn.
 
-**The page turn is not built.** A turn is the toolpath in `turn_path.csv` next to `arm_host.py` (same format as `run`; it must end parked clear of the camera). Without that file the session runs by hand: Next page means "I turned it, capture now", and the timer only reminds you. `SETTLE_S` in `supervisor.py` (2 s) is a guess, not a measurement.
+**The page turn** is `page_turn.py`: lift, over to the search start, a touch search (`TOUCH`, stops on the roller's switch), bulge, pump on, sweep left, pump off below the pump-off angle, r out, rest. The Jetson runs it a stage at a time, and every number is in `turn_params.json` next to `arm_host.py`, set from the Turn view (drag the points or type them; Step through runs one stage per press). No touch, a refused move or Abort: pump off, r out where the arm is, then straight to rest. Until "Use for session turns" is ticked, the session runs by hand: Next page means "I turned it, capture now". `SETTLE_S` in `supervisor.py` (2 s) is a guess, not a measurement. With **Sweep on a circle around the spine** on, the sweep is planned in the page angle around the spine S (`arc_points`): waypoints every `arc_step` degrees at the bulge point's distance from S minus `arc_slack`, streamed to the Mega as one joined move. It needs `tool_r0` (pivot to roller at r = 0) measured. The spine is found by Find spine (`/api/turn/find_spine`): two `TOUCH` searches on the right page (the only one the roller reaches) at `probe_r1` and `probe_r2`, a line through them, and S on that line at the measured `spine_x` (`spine_from_touches`); `spine_y` is saved to the parameters.
+
+**Park** (`/api/park`, in `page_turn.py`): pump off, r out to r max, θ to θ max, then `MOTORS OFF`. It runs in the turn runner's thread, so it owns the arm and the stop halts it. Parked, the button becomes Wake and home (`/api/wake`: `MOTORS ON`, then `HOME`); the Mega's homing moves θ off the θ max switch first (`HOME_UNPARK`).
+
+**The pump** (`PUMP ON|OFF`, relay on D4): `/api/pump`. Off always goes through; on is refused while the stop is on or a turn or session runs. `!` and every alarm turn it off on the Mega.
 
 A session does not survive restarting `arm_host.py`, though what was scanned stays under Results.
 

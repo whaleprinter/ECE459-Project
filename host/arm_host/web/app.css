@@ -97,6 +97,24 @@
 .thumb.on { color: var(--accent); border-bottom-color: var(--accent); }
 .thumb:hover { color: var(--accent); }
 .plot { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
+/* page turn */
+.cols.turn-cols { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+.pgroup { margin-top: 22px; }
+.pgrid { display: grid; grid-template-columns: minmax(0, 1fr) 84px minmax(70px, auto); gap: 2px 12px; align-items: end; font-size: 18px; }
+.pgrid .input { height: 34px; font-size: 18px; }
+.pgrid .unit { color: var(--muted); font-size: 16px; white-space: nowrap; }
+.pgroup.now .h-sub { text-decoration: underline; text-underline-offset: 4px; }
+.stages { display: grid; gap: 2px; font-size: 18px; line-height: 1.45; counter-reset: st; }
+.stages li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 8px; color: var(--muted); border-top: 1px solid var(--line); padding: 3px 0; }
+.stages li .n { color: var(--muted); }
+.stages li.done { opacity: .55; }
+.stages li.now { color: var(--accent); font-weight: 600; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 16px; color: var(--muted); margin-top: 6px; }
+.legend .sw { display: inline-block; width: 22px; height: 0; vertical-align: middle; margin-right: 6px; border-top: 2px solid var(--muted); }
+.legend .sw.search { border-top: 2px dashed var(--accent); }
+.legend .sw.suck { border-top: 5px solid var(--accent); }
+.legend .sw.off { border-top: 2px dotted var(--text); }
+.legend .sw.touch { width: 10px; height: 10px; border: 2px solid var(--accent); border-radius: 50%; }
 .alert { border-top: 2px solid var(--accent); border-bottom: 2px solid var(--accent); padding: 14px 0; }
 
 /* console screen */
@@ -119,7 +137,7 @@
   .title-v { writing-mode: horizontal-tb; transform: none; height: auto; font-size: clamp(40px, 12vw, 58px); }
   .nav { flex-direction: row; flex-wrap: wrap; gap: 0 24px; justify-content: center; }
   .nav-link { font-size: 16px; }
-  .cols { grid-template-columns: minmax(0, 1fr); gap: 35px; }
+  .cols, .cols.turn-cols { grid-template-columns: minmax(0, 1fr); gap: 35px; }
   .headline { font-size: 34px; }
   .thumbs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

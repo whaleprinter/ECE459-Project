@@ -152,6 +152,8 @@ def _scan(gray, texture, ink, start, stop, fixed, along_x):
     a page number) sit on the page, so the walk goes through them."""
     step = 1 if stop > start else -1
     idx = np.arange(int(start), int(stop), step)
+    size = gray.shape[1] if along_x else gray.shape[0]
+    idx = idx[(idx >= 0) & (idx < size)]  # text reaching the image edge starts the walk outside it
     if len(idx) < 6:
         return None
     if along_x:
@@ -267,7 +269,7 @@ def fit_pages(img, quad, debug=None, width_hint=None):
         if fo is None or ft is None or fb is None:
             return _why(debug, "%s page edges: outer %d pts, top %d, bottom %d"
                         % (side, len(po), len(pt), len(pb)))
-        out["edges"][side] = {"outer": list(fo), "top": ft, "bottom": fb}
+        out["edges"][side] = {"outer": list(fo), "top": ft, "bottom": fb, "_block": block, "_cols": cols}
 
     # Both pages are the same width. A missed outer edge always lands too far
     # out (on the page stack or the cover), so the narrower page is right.
@@ -286,6 +288,38 @@ def fit_pages(img, quad, debug=None, width_hint=None):
             x_new = min(x_new, blk[0] - 2) if side == "left" else max(x_new, blk[2] + 2)
             E[side]["outer"] = [a, x_new - a * ym, E[side]["outer"][2]]
             E[side]["outer_from"] = "other page's width"
+
+    # Top and bottom: the two pages' edges meet at the gutter. A scan that
+    # stopped early on a page (a figure's lines below the text are not
+    # letters) leaves that page short, so when they disagree the edge that
+    # makes the page taller is right. The short page is scanned again from
+    # just inside where that edge says its own should be; if that fails too,
+    # it takes the other page's line.
+    yat = lambda f, x: f[0] * x + f[1]
+    heights = [yat(E[s]["bottom"], gx(ym)) - yat(E[s]["top"], gx(ym)) for s in ("left", "right")]
+    tol = 0.03 * max(heights)
+    for edge in ("top", "bottom"):
+        x = gx(yat(E["left"][edge], gx(ym)))
+        yl, yr = yat(E["left"][edge], x), yat(E["right"][edge], x)
+        if abs(yl - yr) <= tol:
+            continue
+        further = (yl < yr) if edge == "top" else (yl > yr)
+        good, bad = ("left", "right") if further else ("right", "left")
+        blk, cols = list(E[bad]["_block"]), E[bad]["_cols"]
+        xs = np.linspace(cols[0], cols[1], 5)
+        pred = [yat(E[good][edge], xx) for xx in xs]
+        margin = 2.0 * tol
+        if edge == "bottom":
+            blk[3] = max(blk[3], min(pred) - margin)
+        else:
+            blk[1] = min(blk[1], max(pred) + margin)
+        f, pts = _edge(gray, tex_y, inkd, blk, edge, cols)
+        if f is not None and abs(yat(f, x) - yat(E[good][edge], x)) <= tol:
+            E[bad][edge] = f
+            E[bad][edge + "_from"] = "rescanned near the other page's edge"
+        else:
+            E[bad][edge] = list(E[good][edge])
+            E[bad][edge + "_from"] = "other page's %s edge" % edge
 
     g = (gut["a"], gut["b"])
     for side in ("left", "right"):

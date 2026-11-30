@@ -22,7 +22,8 @@ _B = "/usr/share/fonts/truetype/"
 # Upright serifs scored best, even on italic numbers; slanted copies did worse.
 FONTS = [_B + "lyx/cmr10.ttf", _B + "freefont/FreeSerif.ttf",
          _B + "liberation/LiberationSerif-Regular.ttf"]
-UP = 4                                # crops are matched at 4x
+UP = 4                                # 7 px numbers (1280x960 camera) are matched at 4x
+CROP_PX = 60                          # crops are scaled to about this height (at most UP x)
 SCALES = (0.92, 1.0, 1.08)            # the ink box is only a guide to the height
 SIGMAS = (0.96, 1.6, 2.24)            # template blur, in upscaled px
 WIDTH_RANGE = (0.75, 1.35)            # template width / ink width worth trying
@@ -68,8 +69,11 @@ def compose(font, value):
 
 
 def prepare(crop):
-    """Gray crop around a number -> ink patch at 4x with its ink box, or None."""
-    up = cv2.resize(crop, None, fx=UP, fy=UP, interpolation=cv2.INTER_CUBIC).astype(np.float32)
+    """Gray crop around a number -> ink patch at matching size with its ink box,
+    or None. Small crops go up to 4x; big ones (16 MP camera) come down."""
+    f = float(np.clip(CROP_PX / float(max(crop.shape[0], 1)), 0.5, UP))
+    up = cv2.resize(crop, None, fx=f, fy=f,
+                    interpolation=cv2.INTER_CUBIC if f >= 1 else cv2.INTER_AREA).astype(np.float32)
     paper, dark = np.percentile(up, 90), np.percentile(up, 2)
     if paper - dark < 10:
         return None

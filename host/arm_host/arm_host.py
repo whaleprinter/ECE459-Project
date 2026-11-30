@@ -9,6 +9,9 @@ Talks to the Mega over USB serial (115200 baud) with the j_mega protocol:
   "SET_HOMED T <deg> R <mm>" manual override: call the axes homed at this pose, nothing moves
   "SWITCHES OFF" / "ON"     ignore the limit switches until the next reset / use them again
   "TUNE THETA_ACCEL 60"     change a speed limit (THETA_/R_ SPEED, ACCEL, START, JUMP), saved; "TUNE RESET"
+  "PUMP ON" / "PUMP OFF"    the suction pump relay
+  "TOUCH T <deg> R <mm> F <pct>"  a move that stops on the touch switch, then
+                            "touch hit theta=.. r=.." or "touch none", then "done"
   "P", "I", "CLEAR"         position, config line, clear an alarm
   "?" and "!"               one character, no newline: status line, stop now
 The Mega also sends "done" (queue empty and stopped), "stopped" (after !),
@@ -49,6 +52,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from page_turn import TurnError, TurnRunner
 from supervisor import Busy, CamClient, CamError, Supervisor
 
 try:
@@ -75,6 +79,7 @@ DEFAULT_CONFIG = {
 # the sketch only.
 SWITCH_NAMES = ["theta_min", "theta_max", "r_min", "r_max", "touch"]
 FAKE_PINS = {"theta_min": 9, "theta_max": 22, "r_min": 10, "r_max": -1, "touch": 48}
+FAKE_PAGE_THETA = 118.0     # the fake Mega's touch switch closes past this theta
 
 # Distance from the pivot to the tool when the carriage is at r = 0 (where
 # the r_min switch trips). Only used to draw the real shape and X/Y shapes.
@@ -183,6 +188,8 @@ class FakeMega:
         self.homed = [False, False]
         self.switches_off = False
         self.motors = [True, True]
+        self.pump = False
+        self.guard = False           # a TOUCH search is running
         self.homing = None           # time HOME finishes, while homing
         self.lock = threading.Lock()
         self.alive = True
@@ -200,7 +207,7 @@ class FakeMega:
                 "theta_start", "r_start", "theta_jump", "r_jump", "theta_steps_per_deg", "r_steps_per_mm"]
         return "config " + " ".join("%s=%.3f" % (k, c[k]) for k in keys) + " queue=31 " + (
             "switches=off theta_home=manual r_home=manual" if self.switches_off else
-            "switches=3 theta_home=switch r_home=switch") + "".join(" pin_%s=%d" % (n, FAKE_PINS[n]) for n in SWITCH_NAMES)
+            "switches=3 theta_home=switch r_home=switch") + " pin_pump=4 features=pump,touch" + "".join(" pin_%s=%d" % (n, FAKE_PINS[n]) for n in SWITCH_NAMES)
 
     def _position(self):
         t, r = self.pos
@@ -210,10 +217,14 @@ class FakeMega:
     def _status(self):
         state = "homing" if self.homing else "run" if (self.moving or self.moves) else "idle"
         homed = ",".join(n for n, h in zip(("theta", "r"), self.homed) if h) or "none"
-        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=%s homed=%s motors=%s inputs=none" % (
+        return "S state=%s theta=%.3f r=%.3f queue=%d feed=%.0f speed=%.0f alarm=none limits=%s homed=%s motors=%s pump=%s inputs=%s" % (
             state, self.pos[0], self.pos[1], len(self.moves), self.feed, self.speed * 100,
             "off" if self.switches_off else "none", homed,
-            ",".join(n for n, on in zip(("theta", "r"), self.motors) if on) or "none")
+            ",".join(n for n, on in zip(("theta", "r"), self.motors) if on) or "none",
+            "on" if self.pump else "off", "touch" if self._touching() else "none")
+
+    def _touching(self):
+        return self.pos[0] >= FAKE_PAGE_THETA - 0.01
 
     def write(self, data):
         with self.lock:
@@ -227,6 +238,8 @@ class FakeMega:
                     self.moves = []
                     self.moving = False
                     self.speed = 0.0
+                    self.guard = False
+                    self.pump = False
                     if self.held is not None:
                         self.held = None
                         self.out.put("err stopped")
@@ -245,6 +258,20 @@ class FakeMega:
             self.out.put(self._config())
         elif line == "CLEAR":
             self.out.put("ok")
+        elif line in ("PUMP ON", "PUMP OFF"):
+            self.pump = line == "PUMP ON"
+            self.out.put("ok")
+        elif line.startswith("TOUCH "):
+            if self.moves or self.moving or self.guard:
+                self.out.put("err busy, wait for done")
+            elif self._touching():
+                self.out.put("err touch switch already pressed")
+            else:
+                reply = self._queue(line[6:])
+                if reply == "ok" and self.moves:
+                    self.guard = True
+                    self.moves[-1] = self.moves[-1][:2] + (min(self.moves[-1][2], 100.0 * self.cfg["theta_start"] / self.cfg["theta_speed"]),)
+                self.out.put(reply)
         elif line == "MEASURE_T":
             if not self.homed[0]:
                 self.out.put("err theta not homed, send HOME or HOME_T")
@@ -324,6 +351,8 @@ class FakeMega:
                 self.out.put("# homing r toward r_min")
         elif self.homing:
             self.out.put("err busy homing (! stops it)")
+        elif self.guard and re.match(r"^[TRF]", line):
+            self.out.put("err busy, the touch search is running")
         elif re.match(r"^[TRF]", line):
             if len(self.moves) >= 31:
                 self.held = line
@@ -386,7 +415,18 @@ class FakeMega:
                     if self.moving:
                         self.moving = False
                         self.speed = 0.0
+                        if self.guard:
+                            self.guard = False
+                            self.out.put("touch none")
                         self.out.put("done")
+                    continue
+                if self.guard and self._touching():
+                    self.moves = []
+                    self.guard = False
+                    self.moving = False
+                    self.speed = 0.0
+                    self.out.put("touch hit theta=%.3f r=%.3f" % tuple(self.pos))
+                    self.out.put("done")
                     continue
                 self.moving = True
                 t, r, feed = self.moves[0]
@@ -436,6 +476,8 @@ class MegaLink:
         self.switch_test = self._new_switch_test()   # presses and releases seen per switch input
         self.done_count = 0
         self.alarm = None
+        self.alarm_count = 0                    # ALARM lines seen, so a waiting turn notices a new one
+        self.touch_result = None                # the last TOUCH search: {"hit": bool, "theta", "r"}
         self.reboots = 0
         self.stats = {"sent": 0, "received": 0, "ok": 0, "err": 0, "last_reply_ms": None,
                       "max_reply_ms": None, "connected_at": time.time()}
@@ -512,6 +554,13 @@ class MegaLink:
                 self.last_event = line
                 if line.startswith("ALARM"):
                     self.alarm = line.split()[-1]
+                    self.alarm_count += 1
+                self.log("< " + line)
+                continue
+            if line == "touch none" or line.startswith("touch hit"):
+                kv = parse_keyvals(line)
+                self.touch_result = {"hit": line != "touch none", "theta": kv.get("theta"), "r": kv.get("r")}
+                self.last_event = line
                 self.log("< " + line)
                 continue
             if line.startswith("moving:"):
@@ -682,6 +731,19 @@ class MegaLink:
         reply = self.send("MOTORS %s%s" % ("ON" if on else "OFF", " " + axis if axis else ""))
         if reply != "ok":
             raise LinkError(reply)
+
+    def pump(self, on):
+        """PUMP ON / OFF."""
+        reply = self.send("PUMP ON" if on else "PUMP OFF")
+        if reply != "ok":
+            raise LinkError(reply)
+
+    def touch_search(self, theta, r, feed):
+        """TOUCH: queues a move that stops on the touch switch. The result
+        arrives in touch_result just before "done"."""
+        reply = self.send("TOUCH T %.3f R %.3f F %.0f" % (theta, r, max(1, min(100, feed))))
+        if reply != "ok":
+            raise LinkError("touch search refused: %s" % reply)
 
     def tune(self, values=None):
         """TUNE: sets speed limits ({"theta_accel": 60, ...}, saved on the
@@ -965,7 +1027,7 @@ def cmd_status(link):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
-TURN_FILE = os.path.join(HERE, "turn_path.csv")   # the page turn; without it the session runs by hand
+TURN_PARAMS = os.path.join(HERE, "turn_params.json")   # the page turn's settings (Turn screen)
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
              ".css": "text/css; charset=utf-8", ".ttf": "font/ttf"}
 # All the console screen may do: named intents, never raw commands or settings
@@ -986,8 +1048,9 @@ class UIState:
         self.log_lines = []
         self.log_lock = threading.Lock()
         self.cam = CamClient(cam_url)
+        self.turner = TurnRunner(lambda: self.link, self.log, TURN_PARAMS)
         self.sup = Supervisor(lambda: self.link, lambda: self.runner, self.cam, self.log,
-                              read_path_file, TURN_FILE)
+                              get_turner=lambda: self.turner)
 
     def log(self, text):
         print(text)
@@ -996,8 +1059,8 @@ class UIState:
             del self.log_lines[:-400]
 
     def connect(self, port=None):
-        if self.runner and self.runner.running:
-            raise LinkError("stop the path first")
+        if (self.runner and self.runner.running) or self.turner.running:
+            raise LinkError("stop the path or turn first")
         self.disconnect()
         self.link = MegaLink(port or self.port_arg, self.fake, self.log)
         self.runner = PathRunner(self.link)
@@ -1072,6 +1135,7 @@ class Handler(BaseHTTPRequestHandler):
                 "mega": link.snapshot() if link else None,
                 "config": link.config if link else DEFAULT_CONFIG,
                 "runner": s.runner.snapshot() if s.runner else None,
+                "turn": s.turner.snapshot(),
                 "jetson": s.jetson.snapshot(),
                 "ports": ["fake"] if s.fake else find_ports(),
                 "r0": R0_MM, "log": log,
@@ -1155,6 +1219,45 @@ class Handler(BaseHTTPRequestHandler):
                 axis = body.get("axis")
                 s.need_idle().set_motors(bool(body.get("on")), None if axis in (None, "all") else str(axis))
                 self._send(200, {"ok": True})
+            elif self.path == "/api/pump":
+                # Off always goes through (it is the safe way); on is refused
+                # while the stop is latched or a turn or session owns the pump
+                on = bool(body.get("on"))
+                if on:
+                    sup.pump_gate()
+                s.need_link().pump(on)
+                self._send(200, {"ok": True})
+            elif self.path == "/api/turn/params":
+                self._send(200, {"ok": True, "params": s.turner.set_params(body.get("params") or {})})
+            elif self.path == "/api/turn/run":
+                s.need_idle()
+                s.turner.start(bool(body.get("step")), body.get("params"))
+                self._send(200, {"ok": True})
+            elif self.path in ("/api/turn/step", "/api/turn/continue", "/api/turn/abort"):
+                if sup.latched:
+                    raise Busy("the emergency stop is on: release it first")
+                if sup.session_active() and self.path != "/api/turn/abort":
+                    raise Busy("the session runs this turn")
+                {"/api/turn/step": s.turner.step, "/api/turn/continue": s.turner.carry_on,
+                 "/api/turn/abort": s.turner.abort}[self.path]()
+                self._send(200, {"ok": True})
+            elif self.path == "/api/park":
+                s.need_idle()
+                s.turner.park()
+                self._send(200, {"ok": True})
+            elif self.path == "/api/turn/find_spine":
+                s.need_idle()
+                s.turner.find_spine(body.get("params"))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/wake":       # after a park: motors on, then home (one claim of the arm)
+                link = s.need_idle()
+                link.set_motors(True)
+                link.home("all")
+                self._send(200, {"ok": True})
+            elif self.path == "/api/turn/rest":
+                s.need_idle()
+                s.turner.go_rest()
+                self._send(200, {"ok": True})
             elif self.path == "/api/switch_test/reset":   # counters only, nothing moves
                 s.need_link().reset_switch_test()
                 self._send(200, {"ok": True})
@@ -1184,7 +1287,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"error": str(e)})
         except CamError as e:
             self._send(502, {"error": str(e)})
-        except (LinkError, ValueError, KeyError, TypeError) as e:
+        except (LinkError, TurnError, ValueError, KeyError, TypeError) as e:
             self._send(400, {"error": str(e)})
 
 
@@ -1226,6 +1329,8 @@ def cmd_ui(port, fake, host, http_port, cam_url):
     finally:
         if state.runner and state.runner.running:
             state.runner.stop()
+        if state.turner.running:
+            state.turner.stop()
         state.disconnect()
 
 

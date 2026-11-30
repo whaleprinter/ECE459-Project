@@ -12,11 +12,12 @@ setup request:
     between turns (the Mega has no feed hold).
 
 Camera work lives in bookcam.py, a separate process, so a slow page read can
-never delay the stop. A turn is the toolpath in turn_path.csv. Without that file
-the session runs by hand: Next page means "I turned it, capture now".
+never delay the stop. A turn is the staged page turn in page_turn.py (touch
+search, bulge, suction sweep), set up on the Turn screen. Until "Use for
+session turns" is ticked there, the session runs by hand: Next page means
+"I turned it, capture now".
 """
 import json
-import os
 import socket
 import threading
 import time
@@ -135,10 +136,10 @@ def _att(kind, title, body, actions):
 
 
 class Supervisor:
-    def __init__(self, get_link, get_runner, cam, log=print, read_path=None, turn_file=None,
+    def __init__(self, get_link, get_runner, cam, log=print, get_turner=None,
                  settle_s=SETTLE_S, client_timeout_s=CLIENT_TIMEOUT_S):
         self.get_link, self.get_runner, self.cam, self.log = get_link, get_runner, cam, log
-        self.read_path, self.turn_file = read_path, turn_file
+        self.get_turner = get_turner or (lambda: None)
         self.settle_s, self.client_timeout_s = settle_s, client_timeout_s
         self.lock = threading.RLock()     # never held across serial or camera calls
         self.latched = False
@@ -182,14 +183,13 @@ class Supervisor:
     def cycle_busy(self):
         return self.cycle is not None and self.cycle.is_alive()
 
-    def turn_points(self):
-        link = self.get_link()
-        if not self.turn_file or not os.path.exists(self.turn_file) or not link:
-            return None
-        return self.read_path(self.turn_file, link.config)
+    def turning(self):
+        turner = self.get_turner()
+        return bool(turner and turner.running)
 
     def mode(self):
-        return "arm" if self.turn_file and os.path.exists(self.turn_file) else "hand"
+        turner = self.get_turner()
+        return "arm" if turner and turner.enabled() else "hand"
 
     def touch(self):
         self.last_client = time.time()
@@ -219,12 +219,24 @@ class Supervisor:
             runner = self.get_runner()
             if runner and runner.running:
                 raise Busy("a path is running")
+            if self.turning():
+                raise Busy("a page turn is running")
             if self.mega_moving():
                 raise Busy("the arm is moving")
             now = time.time()
             if now < self.claim_until:
                 raise Busy("another request just took the arm")
             self.claim_until = now + CLAIM_S
+
+    def pump_gate(self):
+        """Turning the pump on by hand. Off is never refused."""
+        with self.lock:
+            if self.latched:
+                raise Busy("the emergency stop is on: release it first")
+            if self.session_active() or self.cycle_busy():
+                raise Busy("the session owns the pump: pause it first")
+            if self.turning():
+                raise Busy("the page turn runs the pump")
 
     def camera_gate(self):
         with self.lock:
@@ -236,10 +248,14 @@ class Supervisor:
         """`!` goes out before anything else, and without taking the lock."""
         self.latched = True
         moving = self.s["phase"] == "turning" or self.mega_moving()
-        runner, link = self.get_runner(), self.get_link()
+        runner, link, turner = self.get_runner(), self.get_link(), self.get_turner()
         reached = False
         try:
-            if runner and runner.running:
+            if turner and turner.running:
+                moving = True
+                turner.stop()
+                reached = bool(link and link.alive)
+            elif runner and runner.running:
                 moving = True
                 runner.stop()
                 reached = True
@@ -297,12 +313,14 @@ class Supervisor:
         runner = self.get_runner()
         if runner and runner.running:
             raise Busy("a path is running")
+        if self.turning():
+            raise Busy("a page turn is running")
         first = body.get("first")
         if not first:
             raise ValueError("Type the starting page: it anchors the count")
         if self.mode() == "arm":
             self._need_arm()
-            self.turn_points()      # a bad file fails here, not at the first turn
+            self.get_turner().check()      # bad settings fail here, not at the first turn
         interval, sheets = body.get("interval") or self.s["interval"], body.get("sheets") or self.s["sheets"]
         info = self.cam.post("session_start", {"name": body.get("name") or None, "first": int(first),
                                                "last": int(body["last"]) if body.get("last") else None})
@@ -433,18 +451,18 @@ class Supervisor:
                     self.s.update(state="paused", deadline=None)
 
     def _turn(self):
-        runner = self.get_runner()
+        turner = self.get_turner()
         try:
-            runner.start(self.turn_points())
+            turner.start()
         except Exception as e:
             self._hold("turn_failed", {"error": str(e)})
             return False
-        while runner.running:
+        while turner.running:
             time.sleep(0.05)
         if self.latched:
             return False
-        if runner.error or not runner.finished:
-            self._hold("turn_failed", {"error": runner.error})
+        if turner.error or not turner.finished:
+            self._hold("turn_failed", {"error": turner.error})
             return False
         end = time.time() + IDLE_WAIT_S
         while self.mega_moving() and time.time() < end:

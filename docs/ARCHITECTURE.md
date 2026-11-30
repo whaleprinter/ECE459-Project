@@ -2,7 +2,7 @@
 
 Three computers and one custom board. The Mac is only a screen and a build machine. The Jetson runs the app and the camera. The Mega moves the arm. The Mega Shield carries the motor drivers, the switch ports and the power.
 
-Last updated 2026-11-14, for the Mega Shield build.
+Last updated 2026-11-15: the page turn (touch search, suction) and the pump.
 
 ## System diagram
 
@@ -14,14 +14,14 @@ flowchart LR
   end
 
   subgraph JETSON["Jetson reComputer J1010 (Ubuntu 18.04, Python 3.6)"]
-    APP["arm_host.py ui<br/>web server :8000<br/>supervisor.py: stop latch, session, arm owner<br/>MegaLink: serial protocol, switch test counts"]
+    APP["arm_host.py ui<br/>web server :8000<br/>supervisor.py: stop latch, session, arm owner<br/>page_turn.py: the staged page turn<br/>MegaLink: serial protocol, switch test counts"]
     CAM["bookcam.py serve<br/>127.0.0.1:8001<br/>book edges, page numbers, session PDF"]
     DISPLAY["display.sh<br/>Chromium, console view only"]
     FLASH["flash_mega.sh + avrdude"]
   end
 
   subgraph MEGA["Arduino Mega 2560"]
-    FW["j_mega firmware<br/>25 kHz step timer, 31-move queue and planner<br/>homing, limit switches, switch reports"]
+    FW["j_mega firmware<br/>25 kHz step timer, 31-move queue and planner<br/>homing, limit switches, switch reports<br/>TOUCH search, pump relay"]
   end
 
   subgraph SHIELD["Mega Shield PCB"]
@@ -37,7 +37,7 @@ flowchart LR
   MT["theta motor<br/>13T pinion, 96T arm gear"]
   MR["r motor<br/>8 mm lead screw"]
   SWITCHES["theta min, theta max, r min,<br/>touch switch on the boom"]
-  PUMP["Pump (not used yet)"]
+  PUMP["Suction pump"]
 
   BROWSER -- "HTTP over USB-C network<br/>192.168.55.1" --> APP
   BUILD -- "scp .hex, ssh" --> FLASH
@@ -75,7 +75,7 @@ The Jetson has no internet. Everything reaches it over the USB-C cable, which is
 
 | Process | Source in this repository | Where on the Jetson | Job |
 |---|---|---|---|
-| `python3 arm_host.py ui` | `host/arm_host/arm_host.py`, `supervisor.py`, `web/` | `~/arm/arm_host` | The app. Serves the web pages on port 8000, owns the serial port to the Mega, streams toolpaths, runs the session (turn, capture, repeat), holds the emergency stop latch, counts switch taps for the switch test. |
+| `python3 arm_host.py ui` | `host/arm_host/arm_host.py`, `supervisor.py`, `page_turn.py`, `web/` | `~/arm/arm_host` | The app. Serves the web pages on port 8000, owns the serial port to the Mega, streams toolpaths, runs the page turn stage by stage (settings in `turn_params.json`), runs the session (turn, capture, repeat), holds the emergency stop latch, counts switch taps for the switch test. |
 | `python3 bookcam.py serve` | `Testing/jetson_vision/*.py` | `~/vision` | The book camera. Finds the book, reads page numbers (Tesseract), builds the session PDF. Listens on `127.0.0.1:8001`; only the app talks to it, so a slow page read can never delay a stop. |
 | `display.sh` (Chromium) | `host/arm_host/display.sh` | `~/arm/arm_host` | Shows the console, view only, on the HDMI display. It cannot control anything. |
 | `flash_mega.sh` (on demand) | `host/arm_host/flash_mega.sh` | `~/arm/arm_host`, avrdude in `~/arm/avrdude` | Stops the app, writes a `.hex` to the Mega, starts the app again. |
@@ -93,6 +93,8 @@ One sketch: `firmware/j_mega/j_mega.ino`.
 | Homing | r in to its switch first, then θ left to its switch. Each: fast touch, back off, slow touch, pull off 4 mm (r) or 2° (θ) |
 | Limits | A pressed limit switch during a move stops everything and raises an alarm. Soft limits refuse out-of-range targets |
 | Switch reports | Every switch input reports each press and release, and the status line lists what is pressed now |
+| Touch search | `TOUCH T R F`: a move that stops within about 1 ms of the touch switch closing and reports where (`touch hit theta= r=` or `touch none`). It runs no faster than the start speed, so it stops dead |
+| Pump | `PUMP ON` / `PUMP OFF` drive the relay on D4. `!` and every alarm turn it off |
 | Saved settings | θ maximum and the speed tuning are kept in EEPROM |
 
 The Mega forgets its position on every reset. Opening the serial port resets it, and so does flashing.
@@ -124,14 +126,14 @@ All are wired normally closed between the port's signal pin and ground. The shie
 | θ min (left end) | J202 | D9 | θ home; limit |
 | θ max (right end) | J203 | D22 | Limit; Sweep max |
 | r min (inner end) | J302 | D10 | r home; limit |
-| Touch (on the boom) | J303 (labelled r MAX on the board) | D48 | Reported only. The page grab will use it. |
+| Touch (on the boom) | J303 (labelled r MAX on the board) | D48 | Position indicator: the touch search stops on it. Never an alarm |
 | r max | none | none | Not fitted: only the soft limit stops r at its outer end |
 
 ### Other
 
 | Item | Mega pin | Notes |
 |---|---|---|
-| Pump relay K101 | D4 | High = on. The firmware holds it off; the page grab is not written yet |
+| Pump relay K101 | D4 | High = on. `PUMP ON` / `PUMP OFF`; off at reset, `!` and alarms |
 | LED | D13 | Blinks while the arm moves |
 | Serial to the Jetson | D0, D1 (USB) | 115200 baud |
 | Spare switch inputs J114 to J117 | D36, D38, D40, D42 | Unused |
@@ -144,7 +146,11 @@ All are wired normally closed between the port's signal pin and ground. The shie
 4. The Mega queues the move and its timer interrupt steps the drivers through the shield.
 5. Four times a second the app asks for status (`?`). The answer carries position, state, alarms and which switches are pressed. The page shows it.
 
-The emergency stop sends `!`, which the Mega handles at once. It is software only and depends on the app and the USB link.
+The emergency stop sends `!`, which the Mega handles at once (it also turns the pump off). It is software only and depends on the app and the USB link.
+
+### A page turn
+
+`page_turn.py` runs these one at a time, waiting for `done` after each move: lift to the middle, over to the search start, `TOUCH` until the roller's switch closes, bulge (r in, θ a little left of the touch point), `PUMP ON`, sweep left to the pump-off angle, `PUMP OFF`, r out, down to rest. The bulge and sweep are placed from the real touch point. No touch, a refused move or Abort: pump off, r out where the arm is, rest. Step through waits for a press before each stage.
 
 ## Where things are in the repository
 
@@ -162,5 +168,6 @@ The emergency stop sends `!`, which the Mega handles at once. It is software onl
 
 | Item | State |
 |---|---|
-| Page grab | Needs a toolpath and coordinate stream from the Jetson, a guarded move in the firmware that stops on the touch switch, and pump control on D4 |
+| Page turn tuning | The turn runs (Turn view), but its numbers are defaults, not yet tuned on a real book |
+| Search from the last touch | The search starts where it is set, not just above the last touch |
 | r outer limit | No switch. The soft maximum (144.59 mm) was measured before r had a home switch and needs checking against the new zero |

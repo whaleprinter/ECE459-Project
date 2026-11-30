@@ -31,8 +31,10 @@ import pagenum
 # The C260 snaps exposure (units of 0.1 ms) to steps: 250..333 all give the
 # same picture, as do 417..470. These are its distinct steps (probed
 # 2026-11-02); brightness rises at every one.
-EXPOSURES = [50, 83, 167, 250, 360, 417, 500, 625, 700, 833, 1000, 1250]
-WBS = [2800, 3500, 4200, 5000, 6000, 7000, 8500, 10000]
+# 0.1 ms units. The C260 snapped to steps like these; the Arducam takes any
+# value 1-5000 (white balance 2800-6500 K; values out of range are clamped).
+EXPOSURES = [50, 83, 167, 250, 360, 417, 500, 625, 700, 833, 1000, 1250, 1600, 2000]
+WBS = [2800, 3500, 4200, 5000, 5600, 6500]
 GAINS_DARK = [16, 32, 64, 96]
 FRAME_TIME = 1e4 / 7.5                      # longer exposures drop below 7.5 fps
 CLIP = 250
@@ -173,8 +175,8 @@ def sweep(cam, calib, full=False, log=print):
             "%.1f" % m["cnr"] if "cnr" in m else "-", "%.1f" % m["chroma"] if "chroma" in m else "-"))
         return m
 
-    cam.auto(2.5)
-    auto = cam.settings()
+    auto = cam.match_auto(2.5) if hasattr(cam, "match_auto") else (cam.auto(2.5) or cam.settings())
+    cam.apply(auto)
     _settle(cam)
     img = cam.still()
     ref = book.detect(img, {k: v for k, v in calib.items() if k not in ("camera",)})

@@ -6,7 +6,7 @@ Finds the open book, reads its page numbers wherever they are printed, tracks ho
 
 | Item | State |
 |---|---|
-| Camera | Logitech C260 (`046d:081a`) on `/dev/video0`, max **1280x960**. Open it with `cv2.CAP_V4L2`: the default GStreamer backend fails on any resolution change. YUYV at 1280x960 runs at 7.5 fps and gives clean stills. MJPEG runs at 15 fps but prints "Corrupt JPEG data" on most frames. |
+| Camera | Arducam 16 MP (IMX298, UVC, USB 2.0, `15aa:1555`), found automatically (it shows up as `/dev/video1`). Streams MJPEG at **4656x3496**, 10 fps; frames are kept as raw JPEG and decoded only when used (~0.3 s each). Detection, calibration (roi, background) and the setup check run on a 1280x960 copy; page crops and page numbers use the full frame (`still(full=True)`, 3 frames averaged, ~2 s). Autofocus hunts and settles badly on a page, so focus is manual (control 1-1023; ~100 on the cradle surface) and **Calibrate book sweeps it on the pages** and locks it with exposure, gain and white balance. Open it with `cv2.CAP_V4L2`. `/full.jpg` on the server gives the whole frame for checking focus. Before 2026-11-15: Logitech C260, 1280x960 (backup of that code in `~/backup_vision_c260_*`). |
 | OCR | `tesseract` 4.0.0-beta.1 with `eng` and `osd`, CLI only (no pytesseract, no pip). About 0.9 s per call, most of it loading the model. LSTM only, and `tessedit_char_whitelist` is ignored. |
 | Python | 3.6.9, numpy 1.13.3, OpenCV 4.1.1 (CUDA build), scipy 0.19. No Pillow, img2pdf or reportlab. |
 | Tools | ImageMagick `convert`, poppler (`pdfinfo`, `pdftoppm`, `pdfunite`), ghostscript |

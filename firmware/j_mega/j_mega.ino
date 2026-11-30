@@ -8,7 +8,7 @@
      theta U201  D35   D53   D51   D49   D47   D45   D9  J202   D22 J203
      r     U301  D23   D25   D27   D29   D31   D33   D10 J302   (none)
      touch switch on the boom: D48 (J303, the board's "r MAX" port)
-     pump relay: D4 (held off; the page grab is not written yet)
+     pump relay: D4 (PUMP ON / PUMP OFF)
 
    Host -> Mega, one line each (115200 baud), wait for "ok" or "err":
      HOME                     home both axes on their switches (r first, so
@@ -42,10 +42,23 @@
                               homed, and it cannot move, home or be set as
                               homed until it is on again. Careful: with theta
                               off nothing holds the arm up
+     PUMP ON, PUMP OFF        the suction pump relay. Works at any time, also
+                              while moving. ! and every alarm turn it off
+     TOUCH T <deg> R <mm> F <pct>  the touch search: a move that stops the
+                              moment the touch switch on the boom closes.
+                              Needs the arm idle and the touch switch open.
+                              "ok" when queued; when it ends, "touch hit
+                              theta=<deg> r=<mm>" (stopped on the switch) or
+                              "touch none" (reached the target, no touch),
+                              then "done". It runs no faster than the start
+                              speed (TUNE ..._START), so it can stop dead
+                              without losing steps. Other moves are refused
+                              until it ends
    One character, handled at once, no Enter needed:
      ?                        status: S state=idle|run|homing|alarm theta= r=
                               queue= feed= speed= alarm= limits= homed=
                               motors= (the axes whose drivers are on)
+                              pump=on|off
                               inputs= (inputs lists every switch input that
                               reads pressed right now, the touch switch too,
                               even with SWITCHES OFF; "none" if none)
@@ -69,6 +82,13 @@
    from where r_min trips. HOME answers "ok" when it is finished, or "err
    home ..." (switch not found, stuck, !, an alarm). A limit switch alarm
    un-homes its axis.
+   Starting on the far switch (theta parked on theta_max, with the motors
+   off the arm leans on it): homing first moves HOME_UNPARK toward home with
+   that switch allowed to stay pressed, then checks it let go. Moves that
+   leave a pressed switch on purpose (this one, H_CLEAR, the back-off and
+   the pull-off) skip the "switch behind" check; the next stage checks the
+   switch let go instead (2026-11-30: r_min took a little over the 4 mm
+   LIMIT_RELEASE_MM to let go on the pull-off).
 
    Limit switches: normally closed, between the port's signal pin and GND.
    The shield has a 10 k pull-up and a 1 k / 100 nF filter on each port, so
@@ -88,9 +108,10 @@
    closed input reads as pressed.
 
    The touch switch (on the boom, pressed when the page grabber touches the
-   page) is not a limit: it never stops a move or raises an alarm. It is
-   only reported (inputs= and "# switch touch ...") until the page grab is
-   written.
+   page) is not a limit: it never raises an alarm. It is a position
+   indicator: TOUCH stops on it, and it is reported (inputs= and "# switch
+   touch ...") at all times. The page turn itself runs on the Jetson, one
+   stage at a time (host/arm_host/page_turn.py).
 
    Careful: keep a hand near the power the first few times HOME runs, and
    leave at least 5 deg of free travel past each switch.  */
@@ -123,7 +144,7 @@
 #define LIMIT_R_MIN_PIN     10   // J302: carriage at the inner end, the r home switch
 #define LIMIT_R_MAX_PIN     -1   // no switch at the outer end (its port J303 carries the touch switch)
 #define TOUCH_PIN           48   // J303: on the boom, pressed when the page grabber touches the page
-#define PUMP_PIN        4   // relay K101, HIGH = pump on. Held LOW until the page grab is written
+#define PUMP_PIN        4   // relay K101, HIGH = pump on (PUMP ON / PUMP OFF)
 #define LED_PIN        13   // blinks while moving
 // ====================================================
 
@@ -136,7 +157,7 @@
 // Set to 1 if an axis turns the wrong way (instead of swapping motor wires).
 // Aim for: +theta turns the arm counterclockwise seen from above,
 //          +r moves the carriage away from the pivot.
-#define THETA_DIR_INVERT 1   // 2026-11-14: reversed on the shield
+#define THETA_DIR_INVERT 1   // 2026-11-14: reversed on the shield (flipping it on 2026-11-30 changed nothing: the DIR signal was not reaching the driver)
 #define R_DIR_INVERT     1   // 2026-11-14: on the shield the r motor ran outward for -r
 
 // Design numbers (what the mechanism should be)
@@ -228,6 +249,7 @@ const float HOME_BACKOFF[2]     = {   3.0f,       3.0f };   // back off after th
 const float HOME_PULLOFF[2]     = {   2.0f,       4.0f };   // final distance off the switch
 const float HOME_CLEAR[2]       = {   8.0f,       8.0f };   // already on the switch: move off it this far first
 const float HOME_SEARCH[2]      = { 200.0f,     220.0f };   // give up if no switch within this
+const float HOME_UNPARK[2]      = {  15.0f,       8.0f };   // starting on the far switch (parked): move off it this far first
 
 // ---- Step generator and queue ----
 #define STEP_TICK_HZ   25000UL      // Timer1 interrupt rate, max step rate per axis = half of this
@@ -296,6 +318,8 @@ struct Segment {
   float k;            // phase increment per unit of speed
   float c[2];         // deg or mm per full-speed second (signed), for corners
   uint8_t stopOnHit;  // homing move: end quietly at the switch instead of an alarm
+  uint8_t guard;      // TOUCH: stop the moment the touch switch closes
+  uint8_t leaving;    // homing move off a pressed switch: no "switch behind" check
 };
 
 Segment moveQueue[QUEUE_SIZE];
@@ -342,6 +366,11 @@ volatile uint8_t alarmSwitch = 0;   // 0 = fine, else the switch that stopped a 
 volatile bool alarmWrongSwitch = false;   // it was the switch behind the move: pins swapped?
 uint8_t curStopOnHit;          // the running move is a homing move
 volatile bool homeHit = false; // a homing move reached its switch
+volatile uint8_t *touchReg;    // the touch switch, read by the ISR during TOUCH
+uint8_t touchMask = 0;         // 0 = no touch switch fitted
+uint8_t curGuard = 0;          // the running move is a TOUCH search
+uint8_t touchCount = 0;
+volatile bool touchHit = false;   // a TOUCH search stopped on the switch
 
 // ---- loop() only ----
 long qPos[2] = { 0, 0 };       // where the last queued move ends, in steps
@@ -354,7 +383,9 @@ bool moving = false;
 bool alarmOn = false;
 bool homed[2] = { false, false };   // nothing moves until its axis is homed
 bool motorOn[2] = { true, true };   // MOTORS OFF turns a driver off (ENABLE high)
-enum { H_IDLE, H_START, H_CLEAR, H_SEEK, H_BACKOFF, H_TOUCH, H_PULLOFF };
+bool pumpOn = false;                // the suction pump relay
+bool guardActive = false;           // a TOUCH search is queued or running
+enum { H_IDLE, H_START, H_UNPARK, H_CLEAR, H_SEEK, H_BACKOFF, H_TOUCH, H_PULLOFF };
 uint8_t homeState = H_IDLE;
 uint8_t homeAxes[2], homeAxisCount = 0, homeIdx = 0;   // the axes being homed, in order
 const char *const axisName[2] = { "theta", "r" };
@@ -440,7 +471,11 @@ static bool inputPressed(int i) {
 }
 
 void initInputs() {
-  if (TOUCH_PIN >= 0) pinMode(TOUCH_PIN, INPUT);
+  if (TOUCH_PIN >= 0) {
+    pinMode(TOUCH_PIN, INPUT);
+    touchReg = portInputRegister(digitalPinToPort(TOUCH_PIN));
+    touchMask = digitalPinToBitMask(TOUCH_PIN);
+  }
   for (int i = 0; i < INPUT_COUNT; i++) {
     inputState[i] = inputRaw[i] = inputPressed(i);
     inputChangeMs[i] = millis();
@@ -484,13 +519,15 @@ static void __attribute__((noinline)) loadSegment() {
     uint8_t ahead = a * 2 + (sg.sign[a] > 0);    // the switch at the end we're heading for
     uint8_t behind = ahead ^ 1;                  // and the one at the other end
     curSwitch[a] = (sg.steps[a] > 0 && limitMask[ahead]) ? ahead : NO_SWITCH;
-    curBehind[a] = (sg.steps[a] > 0 && limitMask[behind]) ? behind : NO_SWITCH;
+    curBehind[a] = (sg.steps[a] > 0 && limitMask[behind] && !sg.leaving) ? behind : NO_SWITCH;
     behindHeld[a] = curBehind[a] != NO_SWITCH && limitPressed(behind);
     behindStart[a] = axisPos[a];
     limitCount[a] = 0;
     behindCount[a] = 0;
   }
   curStopOnHit = sg.stopOnHit;
+  curGuard = sg.guard;
+  touchCount = 0;
   leadDone = 0;
   phaseInc = incFromFloat(vPub * sg.k);
   segActive = true;
@@ -543,6 +580,23 @@ static bool __attribute__((noinline)) limitsTripped(uint8_t a) {
   return false;
 }
 
+// TOUCH: stops everything once the touch switch reads closed LIMIT_FILTER
+// times in a row (called by the ISR with the limit checks)
+static bool __attribute__((noinline)) touchTripped() {
+  bool high = (*touchReg & touchMask) != 0;
+  if (high != (LIMIT_NC != 0)) {
+    touchCount = 0;
+    return false;
+  }
+  if (++touchCount < LIMIT_FILTER) return false;
+  segActive = false;
+  runEnable = false;
+  qHead = qTail;
+  phaseInc = 0;
+  touchHit = true;
+  return true;
+}
+
 // Runs STEP_TICK_HZ times a second. The lead axis steps whenever the phase
 // accumulator wraps around, the other axis follows with a Bresenham line so
 // both finish together. loop() only sets the speed (phaseInc).
@@ -561,7 +615,10 @@ ISR(TIMER1_COMPA_vect) {
     return;
   }
 
-  if ((++limitDiv & (LIMIT_SAMPLE_DIV - 1)) == 0 && limitsTripped((limitDiv / LIMIT_SAMPLE_DIV) & 1)) return;
+  if ((++limitDiv & (LIMIT_SAMPLE_DIV - 1)) == 0) {
+    if (limitsTripped((limitDiv / LIMIT_SAMPLE_DIV) & 1)) return;
+    if (curGuard && touchTripped()) return;
+  }
 
   uint32_t before = phaseAcc;
   phaseAcc += phaseInc;
@@ -586,6 +643,8 @@ ISR(TIMER1_COMPA_vect) {
 }
 
 uint8_t queueStopOnHit = 0;    // set while homing queues its moves
+uint8_t queueGuard = 0;        // set while TOUCH queues its move
+uint8_t queueLeaving = 0;      // set while homing queues a move off a pressed switch
 
 // Adds a move to the step counts (thetaTarget, rTarget) to the queue, at
 // feedPct percent of full speed. Limits are checked by the caller. Returns
@@ -620,6 +679,9 @@ bool queueSteps(long thetaTarget, long rTarget, float feedPct) {
   sg.vExit2 = 0;   // the last move so far, so it ends standing still
   sg.k = sg.steps[sg.lead] / len * TICK_TO_INC;
   sg.stopOnHit = queueStopOnHit;
+  sg.guard = queueGuard;
+  sg.leaving = queueLeaving;
+  if (sg.guard) sg.vNom = sg.vStart;   // no faster than it can stop dead from
 
   // Where this move meets the one before it, how fast may the arm go through?
   // Each axis' speed jumps by v x (change in its direction) at the corner;
@@ -726,12 +788,41 @@ void serviceMotion() {
     moving = false;
     vNow = 0;
     digitalWrite(LED_PIN, LOW);
+    if (guardActive) finishTouch();
     if (homeState == H_IDLE) Serial.println("done");   // homing answers with its own "ok"
   }
   if (moving && millis() - lastBlinkMs >= 100) {   // blink while moving: loop() is free
     lastBlinkMs = millis();
     digitalWrite(LED_PIN, !digitalRead(LED_PIN));
   }
+}
+
+void readPosition(long &t, long &r);
+
+// A TOUCH search ended: say where, or that nothing was touched
+void finishTouch() {
+  guardActive = false;
+  noInterrupts();
+  bool hit = touchHit;
+  touchHit = false;
+  qPos[0] = axisPos[0];   // the ISR dropped the rest of the move
+  qPos[1] = axisPos[1];
+  interrupts();
+  if (!hit) {
+    Serial.println("touch none");
+    return;
+  }
+  long t, r;
+  readPosition(t, r);
+  Serial.print("touch hit theta=");
+  Serial.print(stepsToTheta(t), 3);
+  Serial.print(" r=");
+  Serial.println(stepsToR(r), 3);
+}
+
+void setPump(bool on) {
+  pumpOn = on;
+  digitalWrite(PUMP_PIN, on ? HIGH : LOW);
 }
 
 void readPosition(long &t, long &r) {
@@ -791,6 +882,8 @@ void printStatus() {
   else Serial.print("none");
   Serial.print(" motors=");
   Serial.print(motorOn[AXIS_THETA] ? (motorOn[AXIS_R] ? "theta,r" : "theta") : motorOn[AXIS_R] ? "r" : "none");
+  Serial.print(" pump=");
+  Serial.print(pumpOn ? "on" : "off");
   Serial.print(" inputs=");
   any = false;
   for (int i = 0; i < INPUT_COUNT; i++) {
@@ -836,6 +929,9 @@ void printConfig() {
   Serial.print(limitMask[homeSwitch(AXIS_THETA)] ? "switch" : "manual");
   Serial.print(" r_home=");
   Serial.print(limitMask[homeSwitch(AXIS_R)] ? "switch" : "manual");
+  Serial.print(" pin_pump=");
+  Serial.print(PUMP_PIN);
+  Serial.print(" features=pump,touch");
   for (int i = 0; i < INPUT_COUNT; i++) {   // the Mega pin of each switch input, -1 = not fitted
     Serial.print(" pin_");
     Serial.print(limitName[i]);
@@ -873,6 +969,12 @@ void haltMotion() {
   interrupts();
   vNow = 0;
   moving = false;
+  guardActive = false;
+  touchHit = false;
+  if (pumpOn) {
+    setPump(false);
+    Serial.println("# pump off (stopped)");
+  }
   digitalWrite(LED_PIN, LOW);
   lineLen = 0;
   lineTooLong = false;
@@ -906,8 +1008,9 @@ void serviceAlarm() {
 long unitsToSteps(int a, float v) { return a == AXIS_THETA ? thetaToSteps(v) : rToSteps(v); }
 
 // Queues a homing move of 'units' (deg or mm, negative = toward lower values)
-// on one axis at 'speed' units per second, from where the axis really is
-void homeMove(int a, float units, float speed, bool stopOnHit) {
+// on one axis at 'speed' units per second, from where the axis really is.
+// leaving: the move starts on a pressed switch and leaves it on purpose
+void homeMove(int a, float units, float speed, bool stopOnHit, bool leaving = false) {
   noInterrupts();
   qPos[0] = axisPos[0];
   qPos[1] = axisPos[1];
@@ -919,8 +1022,10 @@ void homeMove(int a, float units, float speed, bool stopOnHit) {
   if (pct > 100.0f) pct = 100.0f;
   if (pct < 1.0f) pct = 1.0f;
   queueStopOnHit = stopOnHit;
+  queueLeaving = leaving;
   queueSteps(target[0], target[1], pct);
   queueStopOnHit = 0;
+  queueLeaving = 0;
 }
 
 // Sets an axis' position to 'v' (deg or mm) where it is now
@@ -1225,17 +1330,32 @@ void serviceHoming() {
         nextHomeAxis();
         return;
       }
+      if (!limitPressed(sw) && limitMask[sw ^ 1] && limitPressed(sw ^ 1)) {
+        // on the far switch (parked there): move toward home off it first
+        Serial.print("# ");
+        Serial.print(axisName[a]);
+        Serial.print(" starts on ");
+        Serial.print(limitName[sw ^ 1]);
+        Serial.println(" (parked?): moving off it first");
+        homeMove(a, s * HOME_UNPARK[a], HOME_SEEK_SPEED[a], true, true);
+        homeState = H_UNPARK;
+        return;
+      }
       Serial.print(measuring ? "# measuring " : "# homing ");
       Serial.print(axisName[a]);
       Serial.print(" toward ");
       Serial.println(limitName[sw]);
       if (limitPressed(sw)) {            // already on the switch: get off it first
-        homeMove(a, -s * HOME_CLEAR[a], HOME_SEEK_SPEED[a], false);
+        homeMove(a, -s * HOME_CLEAR[a], HOME_SEEK_SPEED[a], false, true);
         homeState = H_CLEAR;
       } else {
         homeMove(a, s * HOME_SEARCH[a], HOME_SEEK_SPEED[a], true);
         homeState = H_SEEK;
       }
+      break;
+    case H_UNPARK:                       // off the far switch: now home as usual
+      if (limitPressed(sw ^ 1)) { failHome("still on the far switch after moving off it, make HOME_UNPARK bigger"); return; }
+      homeState = H_START;
       break;
     case H_CLEAR:
       if (limitPressed(sw)) { failHome("switch still pressed after moving off it"); return; }
@@ -1244,7 +1364,7 @@ void serviceHoming() {
       break;
     case H_SEEK:                         // fast hit: back off
       if (!hit) { failHome("switch not found within HOME_SEARCH"); return; }
-      homeMove(a, -s * HOME_BACKOFF[a], HOME_SEEK_SPEED[a], false);
+      homeMove(a, -s * HOME_BACKOFF[a], HOME_SEEK_SPEED[a], false, true);
       homeState = H_BACKOFF;
       break;
     case H_BACKOFF:                      // then touch it again slowly
@@ -1261,7 +1381,7 @@ void serviceHoming() {
       } else {
         setAxisPosition(a, homePos[a]);
       }
-      homeMove(a, -s * HOME_PULLOFF[a], HOME_TOUCH_SPEED[a], false);
+      homeMove(a, -s * HOME_PULLOFF[a], HOME_TOUCH_SPEED[a], false, true);
       homeState = H_PULLOFF;
       break;
     case H_PULLOFF:
@@ -1297,6 +1417,13 @@ void processCommand(char *command) {
   }
   if (command[0] == 'I' && command[1] == '\0') {
     printConfig();
+    return;
+  }
+  if (strcmp(command, "PUMP ON") == 0 || strcmp(command, "PUMP OFF") == 0) {
+    bool on = command[6] == 'N';
+    if (on && alarmOn) { Serial.println("err alarm, send CLEAR first"); return; }
+    setPump(on);
+    Serial.println("ok");
     return;
   }
   if (homeState != H_IDLE) {
@@ -1363,12 +1490,27 @@ void processCommand(char *command) {
     Serial.println("err alarm, send CLEAR first");
     return;
   }
+  if (guardActive) {
+    Serial.println("err busy, the touch search is running");
+    return;
+  }
+
+  // TOUCH T <deg> R <mm> F <pct>: the same as a move, but it stops on the
+  // touch switch (finishTouch says where)
+  bool guard = strncmp(command, "TOUCH ", 6) == 0;
+  char *p = command;
+  if (guard) {
+    if (touchMask == 0) { Serial.println("err no touch switch (TOUCH_PIN)"); return; }
+    if (!motionIdle()) { Serial.println("err busy, wait for done"); return; }
+    if (inputPressed(TOUCH_INPUT)) { Serial.println("err touch switch already pressed"); return; }
+    p += 6;
+    while (*p == ' ') p++;
+  }
 
   bool hasTheta = false, hasR = false;
   bool hasF = false;
   float f = feed;
   float theta = stepsToTheta(qPos[AXIS_THETA]), r = stepsToR(qPos[AXIS_R]);   // an axis you don't mention stays where it is
-  char *p = command;
   while (*p != '\0') {
     char letter = *p++;
     if (letter != 'T' && letter != 'R' && letter != 'F') {
@@ -1421,8 +1563,15 @@ void processCommand(char *command) {
     Serial.println("err feed must be 1 to 100");
     return;
   }
-  feed = f;
-  if (hasTheta || hasR) queueMove(theta, r, feed);
+  if (guard && !hasTheta && !hasR) { Serial.println("err TOUCH needs T and/or R"); return; }
+  if (!guard) feed = f;   // a search's F is for that move only
+  if (hasTheta || hasR) {
+    queueGuard = guard;
+    bool queued = queueMove(theta, r, guard ? f : feed);
+    queueGuard = 0;
+    if (guard && !queued) { Serial.println("err TOUCH target is where the arm is"); return; }
+    if (guard) guardActive = true;
+  }
   Serial.println("ok");   // queued (or F changed), not finished: "done" says when the arm stops
 }
 

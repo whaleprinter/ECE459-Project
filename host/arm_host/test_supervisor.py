@@ -8,12 +8,19 @@ Nothing here touches hardware. Python 3.6, standard library.
 import os
 import tempfile
 import threading
+import math
 import time
 import unittest
 
 import arm_host
 import fake_cam
+import page_turn
 from supervisor import Busy, CamClient, Supervisor
+
+# A short turn around the fake page (its touch switch closes past 118 deg)
+FAST_TURN = {"rest_theta": 80, "rest_r": 20, "lift_theta": 90, "lift_r": 10, "search_start_theta": 112,
+             "search_r": 10, "search_end_theta": 125, "bulge_dtheta": -2, "bulge_dr": -2, "release_theta": 108,
+             "out_r": 20, "pump_wait_s": 0, "release_wait_s": 0}
 
 
 def wait(cond, seconds=8.0):
@@ -34,18 +41,16 @@ class Rig(unittest.TestCase):
         self.server = fake_cam.serve("127.0.0.1", 0, cam=self.cam)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.dir = tempfile.mkdtemp()
-        self.turn_file = os.path.join(self.dir, "turn_path.csv")
-        if self.with_turn:
-            with open(self.turn_file, "w") as f:
-                f.write("60,20\n60,4\n")
         self.lines = []
         self.link = arm_host.MegaLink(fake=True, log=self.lines.append)
         self.runner = arm_host.PathRunner(self.link)
+        self.link.tune({"theta_speed": 300, "theta_start": 300, "r_speed": 300, "r_start": 300})
         self.link.set_homed(10.0, 4.0)
-        self.link.send("SET_HOMED T 10 R 4")
+        self.turner = page_turn.TurnRunner(lambda: self.link, self.lines.append, os.path.join(self.dir, "turn.json"))
+        self.turner.set_params(dict(FAST_TURN, use_in_session=self.with_turn))
         self.sup = Supervisor(lambda: self.link, lambda: self.runner,
                               CamClient("http://127.0.0.1:%d" % self.server.server_address[1]),
-                              self.lines.append, arm_host.read_path_file, self.turn_file, settle_s=0.05)
+                              self.lines.append, get_turner=lambda: self.turner, settle_s=0.05)
         self.sup.touch()
         self.beat = True
         threading.Thread(target=self._heartbeat, daemon=True).start()
@@ -138,6 +143,7 @@ class Owner(Rig):
         self.sup.gate()
 
     def test_moving_arm_refuses(self):
+        self.link.tune({"theta_speed": 30})
         self.link.move(100, 4)
         self.assertTrue(wait(lambda: self.link.status.get("state") == "run"))
         time.sleep(arm_host_claim())
@@ -212,14 +218,12 @@ class Session(Rig):
 
     def test_failed_turn_never_captures(self):
         self.begin()
-        with open(self.turn_file, "w") as f:
-            f.write("60,20\n")
-        real = self.runner.start
-        self.runner.start = lambda *a: (_ for _ in ()).throw(arm_host.LinkError("refused"))
+        real = self.turner.start
+        self.turner.start = lambda *a: (_ for _ in ()).throw(arm_host.LinkError("refused"))
         self.sup.next_page()
         self.assertTrue(wait(lambda: self.snap()["session"]["attention"]))
         self.assertTrue(wait(lambda: not self.sup.cycle_busy()))   # let any capture happen before checking
-        self.runner.start = real
+        self.turner.start = real
         self.assertEqual(self.snap()["session"]["attention"]["kind"], "turn_failed")
         self.assertEqual(self.cam.sheets, [0])
 
@@ -277,13 +281,157 @@ class ByHand(Rig):
         self.assertEqual(self.snap()["session"]["mode"], "hand")
         self.sup.next_page()
         self.assertTrue(wait(lambda: self.snap()["session"]["left"] == 218))
-        self.assertEqual(self.runner.total, 0)      # the arm never moved
+        self.assertIsNone(self.turner.started_at)   # the arm never moved
 
     def test_timer_never_moves_anything(self):
         self.begin()
         self.sup.s["deadline"] = time.time() - 1
         time.sleep(0.6)
         self.assertEqual(self.snap()["session"]["left"], 216)
+
+
+class Turn(Rig):
+    """The staged page turn against the fake Mega."""
+
+    def run_turn(self, **kw):
+        self.turner.start(**kw)
+        self.assertTrue(wait(lambda: not self.turner.running, 15))
+        return self.turner.snapshot()
+
+    def test_turn_touches_pumps_and_comes_to_rest(self):
+        pumps = []
+        real = self.link.pump
+        self.link.pump = lambda on: (pumps.append(on), real(on))
+        t = self.run_turn()
+        self.assertTrue(t["finished"], t["error"])
+        self.assertAlmostEqual(t["touch"][0], 118, delta=1.5)
+        self.assertEqual(pumps, [True, False])
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 80) < 0.01))
+        self.assertEqual(self.link.status.get("pump"), "off")
+        plan = dict((s["key"], s) for s in t["plan"])
+        self.assertAlmostEqual(plan["bulge"]["to"][0], t["touch"][0] - 2, places=2)   # from the real touch
+
+    def test_spine_arc_keeps_the_grip_on_a_circle(self):
+        self.turner.set_params({"arc_sweep": True, "tool_r0": 100, "spine_x": 0, "spine_y": 40})
+        sent = []
+        real = self.link.move
+        self.link.move = lambda t, r, feed=None, quiet=False: (sent.append((t, r)), real(t, r, feed, quiet))
+        t = self.run_turn()
+        self.assertTrue(t["finished"], t["error"])
+        sweep = [s for s in t["plan"] if s["key"] == "sweep"][0]
+        self.assertEqual(sweep["kind"], "path")
+        self.assertGreaterEqual(len(sweep["path"]), 3)
+        for q in sweep["path"]:
+            self.assertIn(tuple(q), sent)
+        p = self.turner.params
+        dist = [math.hypot(x - p["spine_x"], y - p["spine_y"])
+                for x, y in (page_turn.arm_xy(q[0], q[1], p["tool_r0"]) for q in sweep["path"])]
+        self.assertLess(max(dist) - min(dist), 0.01)            # every waypoint on one circle
+        self.assertAlmostEqual(sweep["path"][-1][0], p["release_theta"], places=2)
+
+    def test_spine_arc_out_of_reach_is_refused_before_moving(self):
+        self.turner.set_params({"arc_sweep": True, "tool_r0": 100, "spine_x": 0, "spine_y": -300})
+        with self.assertRaises(page_turn.TurnError):
+            self.turner.start()
+
+    def test_find_spine_touches_the_right_page_and_sets_the_spine_height(self):
+        # the fake right page lies along the theta = 118 ray: at x = -10 that is y = -10 tan(62 deg)
+        self.turner.find_spine({"tool_r0": 100, "spine_x": -10, "spine_y": 50, "probe_r1": 40, "probe_r2": 90})
+        self.assertTrue(wait(lambda: not self.turner.running, 30))
+        res = self.turner.spine_result
+        self.assertIsNone(res["error"], res["error"])
+        self.assertEqual(len(res["touches"]), 2)
+        self.assertAlmostEqual(res["touches"][0][0], 118, delta=1.5)
+        self.assertEqual(self.turner.params["spine_x"], -10)                      # measured, kept
+        self.assertAlmostEqual(self.turner.params["spine_y"], -10 * math.tan(math.radians(62)), delta=1.5)
+        self.assertEqual(page_turn.load(self.turner.path)["spine_x"], self.turner.params["spine_x"])   # saved
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 90) < 0.01))           # back at the lift pose
+        self.assertFalse(self.turner.snapshot()["running"])
+
+    def test_find_spine_with_no_page_lifts_off(self):
+        self.turner.find_spine({"tool_r0": 100, "search_end_theta": 115})
+        self.assertTrue(wait(lambda: not self.turner.running, 30))
+        self.assertIn("no right page", self.turner.spine_result["error"])
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 90) < 0.01))
+
+    def test_no_touch_aborts_to_rest_with_the_pump_off(self):
+        self.turner.set_params({"search_end_theta": 116})
+        t = self.run_turn()
+        self.assertFalse(t["finished"])
+        self.assertIn("no page found", t["error"])
+        self.assertTrue(t["aborted"])
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 80) < 0.01))
+        self.assertEqual(self.link.status.get("pump"), "off")
+
+    def test_step_waits_before_each_stage(self):
+        self.turner.start(step=True)
+        self.assertTrue(wait(lambda: self.turner.waiting))
+        self.assertEqual(self.turner.stage, "lift")
+        time.sleep(0.3)
+        self.assertNotEqual(self.link.status.get("theta"), 90)   # nothing moved yet
+        self.turner.step()
+        self.assertTrue(wait(lambda: self.turner.waiting and self.turner.stage == "approach"))
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 90) < 0.01))
+        self.turner.carry_on()
+        self.assertTrue(wait(lambda: not self.turner.running, 15))
+        self.assertTrue(self.turner.finished, self.turner.error)
+
+    def test_stop_moves_nothing_more(self):
+        self.turner.start(step=True)
+        self.assertTrue(wait(lambda: self.turner.waiting))
+        self.sup.estop("test")
+        self.assertTrue(wait(lambda: not self.turner.running))
+        self.assertFalse(self.turner.aborted)
+        self.assertFalse(self.turner.finished)
+
+    def test_turn_owns_the_arm(self):
+        self.turner.start(step=True)
+        self.assertTrue(wait(lambda: self.turner.waiting))
+        time.sleep(arm_host_claim())
+        with self.assertRaises(Busy):
+            self.sup.gate()
+        with self.assertRaises(Busy):
+            self.sup.pump_gate()
+        self.turner.abort()
+        self.assertTrue(wait(lambda: not self.turner.running, 15))
+        self.assertIn("aborted", self.turner.error)
+
+    def test_park_goes_to_the_maxima_and_turns_the_motors_off(self):
+        self.link.pump(True)
+        self.turner.park()
+        self.assertTrue(self.turner.running)              # owns the arm while parking
+        self.assertTrue(wait(lambda: not self.turner.running, 15))
+        self.assertTrue(self.turner.parked, self.turner.park_error)
+        cfg = self.link.config
+        self.assertTrue(wait(lambda: self.link.status.get("motors") == "none"))
+        self.assertAlmostEqual(self.link.status.get("theta"), cfg["theta_max"], places=2)
+        self.assertAlmostEqual(self.link.status.get("r"), cfg["r_max"], places=2)
+        self.assertEqual(self.link.status.get("pump"), "off")
+        self.assertFalse(self.turner.snapshot()["running"])  # the Turn view does not show a turn
+
+    def test_stop_while_parking_leaves_the_motors_on(self):
+        self.turner.park()
+        self.sup.estop("test")
+        self.assertTrue(wait(lambda: not self.turner.running))
+        self.assertFalse(self.turner.parked)
+        self.assertEqual(self.turner.park_error, "stopped")
+        self.assertTrue(wait(lambda: self.link.status.get("motors") == "theta,r"))
+
+    def test_pump_on_needs_the_stop_released(self):
+        self.sup.pump_gate()
+        self.sup.estop("test")
+        with self.assertRaises(Busy):
+            self.sup.pump_gate()
+
+    def test_bad_settings_are_named_before_anything_moves(self):
+        self.turner.set_params({"release_theta": 115})
+        with self.assertRaises(page_turn.TurnError):
+            self.turner.start()
+        self.turner.set_params({"release_theta": 108, "search_end_theta": 150})
+        with self.assertRaises(page_turn.TurnError):
+            self.turner.start()
+        with self.assertRaises(page_turn.TurnError):
+            self.turner.set_params({"search_speed": 0})
 
 
 class Screens(unittest.TestCase):

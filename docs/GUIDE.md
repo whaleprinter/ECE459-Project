@@ -21,8 +21,7 @@ More detail lives in `host/arm_host/README.md` (arm host) and `Testing/jetson_vi
 
 **Not built yet.** Read this before relying on the machine:
 
-- There is no page-turn motion until you write one (section 8). Until then a session runs by hand.
-- The firmware has no pump, valve or contact-switch support, so the arm cannot grip a page yet.
+- The page turn (section 8) is new and not yet tuned on a real book. Until you tick **Use for session turns**, a session runs by hand.
 - The emergency stop is software only (section 7).
 
 ---
@@ -228,7 +227,7 @@ On the **Run** view, or from the console.
 
 Each cycle is turn, settle, capture, read, then wait. The timer starts once the page has landed, so you can begin reading during the capture.
 
-**By hand or by arm.** With no `turn_path.csv`, the Run view shows "By hand": turn the page yourself and press **Next page**, which means "I turned it, capture now". The timer only reminds you. With a `turn_path.csv`, the arm turns the page when the timer ends or when you press **Next page**.
+**By hand or by arm.** Until **Use for session turns** is ticked on the Turn view, the Run view shows "By hand": turn the page yourself and press **Next page**, which means "I turned it, capture now". The timer only reminds you. Once it is ticked, the arm turns the page when the timer ends or when you press **Next page**.
 
 **Pause** takes effect after the current turn and capture, because the Mega cannot pause a move. If you turn pages by hand while paused, type how many into **Sheets turned by hand** before **Resume**, so the count stays right.
 
@@ -289,149 +288,78 @@ It sits in the same place on every view, and fills the console's right side.
 
 ---
 
-## 8. Define a toolpath
+## 8. The page turn
 
-A page turn is the toolpath in `turn_path.csv`, next to `arm_host.py` on the Jetson (`~/arm/arm_host/turn_path.csv`). If the file exists, the arm turns pages. If it doesn't, the session runs by hand.
+The **Turn** view sets up and tests the page turn. The Jetson runs it one stage at a time (`host/arm_host/page_turn.py`). The Mega does the moves, stops the search on the touch switch, and switches the pump.
 
 ### How the arm moves
 
-The arm rotates about the book's spine line and swings up and over the book, so θ and r together set both where the tool is across the book and how high it is. r moves the carriage along the arm.
+The arm swings up and over the book about the spine line. θ is degrees from the left switch, positive to the right; 90° is near straight up. r is millimetres along the arm from where the r_min switch trips. Speeds are percent of the axis top speed (Tuning under Arm).
 
-| Coordinate | Meaning | Limits |
+### The stages
+
+| # | Stage | What happens |
 |---|---|---|
-| θ | Degrees from the left switch. Positive sweeps left to right | 2 to 140 |
-| r | Millimetres along the arm, from the center of the carriage's travel | 0 to 144.59 |
-| feed | Percent of top speed for this move, optional | 1 to 100 |
+| | Rest pose | Where the arm waits: low θ, r out, left of the book |
+| 1 | Lift to the middle | Up to the lift pose (θ about 90°), r in |
+| 2 | Over to the search start | Right, to just above the right page |
+| 3 | Search down for the page | θ on to the right, slowly, until the roller's touch switch closes. That point is where the page is now |
+| 4 | Bulge the page | From the touch point: r in and θ a little left, so the page bulges up |
+| 5 | Pump on | Then waits for the suction to hold |
+| 6 | Sweep left with suction | Slowly left, pump on, to the pump-off angle (85°) |
+| 7 | Pump off | Then waits for the page to let go |
+| 8 | r out | θ held |
+| 9 | Down to rest | Back to the rest pose |
 
-θ = 0 is the left switch, not horizontal. Sweep max put the machine's center line at θ = 76.94, so straight up is near there, if the switches really are symmetric. Don't calculate heights from these numbers: teach the poses instead.
+Stages 4 and 6 are placed from where the roller actually touched, so the turn follows the stack as it changes height. The touch switch is a position indicator, not a limit: it never raises an alarm.
 
-### File format
+**If the roller touches nothing** by the give-up angle, the turn aborts: pump off, r out where the arm is, then straight to rest. The session holds with "The turn did not finish". The same happens if a move is refused or you press **Abort to rest**.
 
-One point per line. Blank lines are skipped and `#` starts a comment.
+**The emergency stop** moves nothing more. The Mega stops at once and turns the pump off itself.
 
-```text
-# theta_deg, r_mm, feed_percent (feed is optional)
-100,  20,  40
-100,  60,  20
-```
+### Set it up
 
-`T 100 R 60 F 20` works as a line too, and any part left out keeps the previous point's value.
+1. Home the arm (section 3). No book at first.
+2. On the **Turn** view, drag the numbered points on the drawing, or type the numbers in the form. **R** is rest, **1** lift, **2** search start, **3** give-up angle, **6** pump-off angle, **8** how far r goes out. The bulge (4) and the waits are numbers only. Problems (out of reach, a bulge left of the pump-off angle) show in red at once.
+3. **Save**. Run and Step also save what is on screen first.
+4. **Step through**: the arm stops before every stage. Press **Next step** to run one, **Run the rest** to finish, or **Abort to rest**. Do this with no book, then with a book.
+5. **Run turn** runs it all. The drawing marks the stage it is on, and **Last turns** lists where each one touched.
+6. Tick **Use for session turns**. Until then the session runs by hand: Next page means "I turned it, capture now".
 
-The arm goes from point to point moving θ and r together at steady rates (a straight line in θ and r, which curves in space). It does not move in a straight line between two points unless you add points along the way.
+The touch search runs no faster than the θ start speed (3°/s unless changed under Tuning), so the Mega can stop it dead on the switch. A faster search setting is capped there.
 
-### Teach the poses
+The settings live in `~/arm/arm_host/turn_params.json` on the Jetson, and they survive a restart.
 
-The safe way is to find each pose with the arm itself, with no book in the machine at first.
+### Sweeping around the spine
 
-1. Set the arm up (section 3). Finish any session.
-2. On the **Arm** view, set **Feed** low and jog to the first pose with the θ and r buttons. Write down θ and r from the **Mega** panel.
-3. Repeat for each pose. A turn will need at least:
+A page is a flap hinged at the spine, so the grip point should stay the same distance from the spine while it sweeps. A straight θ-r sweep moves the grip on a circle around the arm's pivot instead. That pushes the grip toward the spine and scrunches the page. **6a. Sweep around the spine** fixes this: with it on, the sweep follows a circle around the spine.
 
-   | Pose | What it is |
-   |---|---|
-   | PARK | Where the arm waits. It must be fully out of the camera's view |
-   | ABOVE | Over the right page, clear of it |
-   | TOUCH | Tool on the top right page, about 60% of the way from spine to edge |
-   | RELEASE | Page carried over past vertical, about 105° of its swing, where it lets go |
-   | EXIT | Tool pulled out past the page's free edge so the page falls left |
+1. Measure **Pivot to roller at r = 0**: the distance from the θ pivot's centre to the roller's contact point, minus the r shown at that moment.
+2. Find the spine **S**. The roller can't reach the spine and, fixed at an angle on the boom, can only touch the right page. The cradle keeps the spine at one left-right place, so measure **Spine x** once (mm right of the pivot). Then press **Find spine**: the arm searches down onto the right page at two r values (using the search angles in step 3) and lifts off after each. The two touches give a line along the page; S goes on that line at the spine x, which sets **Spine y** for this book and stack height, and it is saved. The drawing shows the touches, the page line and the spine-x line. Run it again for a new book or when the stack changes. Dragging S moves its height only.
+3. Tick **Sweep on a circle around the spine** and Save. The dashed circle on the drawing is the path the grip should follow. The sweep then runs as waypoints every **Waypoint every** degrees of page angle, on a radius **Slack** shorter than at the bulge point so the page is never pulled, and ends exactly on the pump-off θ. The Mega joins the waypoints into one move without stopping.
 
-4. Write them in order into `turn_path.csv`. **Start and end at PARK.**
+The problems list says if any waypoint is out of reach. The "r change on the way" setting is not used while the arc is on.
 
-An example of the shape only. These numbers are made up, so **do not run them**:
+### The pump
 
-```text
-# Page turn. Start and end at PARK.
-# PARK
-130,  10,  50
-# ABOVE
-120,  70,  50
-# TOUCH, slowly
-126,  70,  10
-# carry the page over to RELEASE
-60,   70,  30
-# EXIT: pull the tool past the page's edge
-60,   10,  30
-# back to PARK
-130,  10,  50
-```
+**Pump on / Pump off** is on the Arm view and the Turn view. Off always works. On is refused while the stop is on or a turn or session runs. The emergency stop and every limit switch alarm turn it off.
 
-Put a feed on every line, so a path never inherits a speed from whatever ran before it. A move takes at least the larger of Δθ / 30 and Δr / 40 seconds at 100%. Use as few points as you can: θ has stalled on dense paths.
+### Parking
 
-### Test it
+**Park machine** (on the Arm view under Park, and on the Turn view) turns the pump off, moves r out to its max where the arm is, moves θ over to its max, then turns both motors off. The arm rests there without power. Use it before switching off. It needs the arm homed, and the emergency stop halts it with the motors still on. With the motors off the arm leans on the θ max switch. Afterwards the button reads **Wake and home**: it turns both motors on and homes. When θ starts on the θ max switch, homing first moves it 15° toward home with that switch allowed to stay pressed, checks the switch let go, then homes as usual. (Before this, homing from there stopped with a "wrong switch" alarm, because a switch behind a move must let go within 4°.)
 
-1. In the **Points** box on the Arm view, paste the points as `theta,r` (no feed column, and no comments after the numbers), and press **Apply text**. Anything out of reach is refused, and the drawing shows the path.
-2. Untick **Straight lines in X/Y**, so what you see is what the file will do. With it ticked, Run path adds points to straighten each line, and the file does not.
-3. Set **Feed** to 20% or lower, keep a hand on the emergency stop, and press **Run path**. Do this with no book first.
-4. Check that the arm ends at PARK, clear of the view on the Camera view.
+### Drawn paths
 
-The drawing can also make a path for you: draw it, then **Download .csv**. That file holds the straightened points, so it does what Run path did, except that it has no feed column.
-
-### Install it
-
-```bash
-scp turn_path.csv lalitha@192.168.55.1:arm/arm_host/turn_path.csv
-```
-
-No restart is needed. The file is checked when a session starts and read again for every turn, so a change takes effect on the next turn. Don't add or remove the file during a session, because that switches between arm and hand mode. To go back to turning by hand:
-
-```bash
-ssh lalitha@192.168.55.1 'mv ~/arm/arm_host/turn_path.csv ~/arm/arm_host/turn_path.off'
-```
-
-The Run view's **Turns** line shows which mode is active. The arm must be homed before a session can start in arm mode.
-
-### What a toolpath can't do yet
-
-- **It cannot grip.** The firmware has no output for a pump or valve, so a path can move the tool but not lift a page.
-- **It cannot sense the page.** TOUCH is a fixed pose, and the app doesn't know whether the tool arrived.
-- **It cannot follow the book.** As pages turn, the right stack gets lower and the left stack higher, so a fixed TOUCH drifts. Section 9 is the plan for that.
-- **It does not check a turn itself.** Only the camera does, afterwards, and a missed over-turn is possible.
+The drawing on the **Arm** view still runs any path you draw (**Run path**), for testing moves. It is no longer the page turn.
 
 ---
 
-## 9. Adaptive book height (planned)
+## 9. What the page turn can't do yet
 
-None of this is built. This section records the design so it can be added without reworking the app.
-
-**The idea.** A limit switch on the suction arm closes when the tool touches the page. Instead of going to a fixed TOUCH pose, the arm descends slowly until the switch trips. The pose where it tripped is the current height of the page stack.
-
-**Why it's needed.** A fixed path only suits one stack height. The spec's books are 0.5 to 2 in thick, and the height of the top right page changes with every turn.
-
-### What has to change
-
-1. **Wiring.** A spare Mega input, normally closed to ground with the pull-up on, like the θ switches, so a broken wire reads as pressed. It is fitted: the touch switch on the boom, on the shield's J303 port (D48). The firmware reports it but does not act on it yet. Measure how far the switch travels before the tool is fully pressed, because that sets the allowed overtravel.
-
-2. **Firmware (`j_mega`).** Add a guarded move: run toward a target, and stop if the switch trips.
-   - Report `contact theta=<deg> r=<mm>` on a trip, or `nocontact` if the target is reached first.
-   - Descend at or below the start speed (`theta_start`, 3°/s), so the arm can stop at once without losing steps.
-   - Check the switch often, about every 1 ms. `SYSTEM_PLAN.md` section 3.3 describes the same guard for the older protocol.
-   - Empty the queue on a trip, so nothing queued after the descent runs.
-
-3. **Host (`arm_host.py`).** Add `MegaLink.guarded_move()`, which waits for the new reply. Parse the `contact` lines in `_read_loop`.
-
-4. **Toolpath format.** Split the path around the descent, so what follows can be placed relative to where the tool actually touched. One possible form:
-
-   ```text
-   # before the page is touched: fixed points
-   130, 10, 50
-   120, 70, 50
-   GUARD 135, 70, 5          # descend to here at most
-   @ 0, 0, 10                # after contact: offsets from the touch pose
-   @ -66, 0, 30
-   ```
-
-   `read_path_file()` rejects unknown lines today, so an old app refuses a new file rather than misreading it.
-
-5. **Turn logic (`supervisor.py`).** `Supervisor._turn()` is the one place a turn runs. It would run the part before the descent, the guarded move, and then the rest from the touch pose. Add a `no_contact` case to `attention()`, with the message that the tool reached its limit without touching a page, so no page was gripped and nothing was captured.
-
-6. **Use the measurement.** Keep the last touch pose in the session state and start each descent just above where the next one is expected. That keeps the slow part short. A sudden jump in touch height is also a useful warning that the book moved or two sheets turned. Show the height on the Run view and record it in each capture's log.
-
-### Limits to keep in mind
-
-- The switch proves touch, not grip. A failed grab still only shows up afterwards.
-- The switch gives the height at one point only. Page curl near the gutter differs.
-- On this arm, descending moves the tool sideways as well, because θ swings an arc. The touch point shifts slightly across the page as the stack changes, so check that it stays on the page for thin and thick books.
-- Add a hard limit below the expected stack, so a missed switch can't drive the tool into the book.
+- **The touch proves contact, not grip.** A missed grab only shows up afterwards, when the camera sees the page did not turn.
+- **The search starts where you set it.** It does not yet start just above the last touch, so a thick book makes the slow part longer. The last touch is shown and kept, so this is a small change in `page_turn.py`.
+- **The touch height is not logged with each capture**, and a sudden jump in it is not used as a warning yet.
+- **The settle time is a guess.** `SETTLE_S` in `supervisor.py` (2 s).
 
 ---
 

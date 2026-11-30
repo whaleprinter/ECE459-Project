@@ -31,6 +31,39 @@ import numpy as np
 import pages as pagefit
 
 CORNER_NAMES = ("TL", "TR", "BR", "BL")
+WORK = (1280, 960)  # detection, the roi and the background are at this size (see camera.py)
+
+
+def work_image(img):
+    """-> (image at work size, (sx, sy) from work to img pixels)."""
+    H, W = img.shape[:2]
+    if W <= WORK[0] * 1.25:
+        return img, (1.0, 1.0)
+    return cv2.resize(img, WORK, interpolation=cv2.INTER_AREA), (W / float(WORK[0]), H / float(WORK[1]))
+
+
+def scale_det(det, sx, sy):
+    """A detection made at work size, in the pixels of the full frame."""
+    if (sx, sy) == (1.0, 1.0):
+        return det
+    out = dict(det)
+
+    def pts(q):
+        return None if q is None else (np.array(q, np.float64) * [sx, sy]).round(1).tolist()
+
+    for k in ("page_quad", "book_quad", "gutter"):
+        if out.get(k) is not None:
+            out[k] = pts(out[k])
+    if out.get("pages"):
+        out["pages"] = [pts(q) for q in out["pages"]]
+    if out.get("size_px"):
+        out["size_px"] = [int(round(out["size_px"][0] * sx)), int(round(out["size_px"][1] * sy))]
+    if out.get("gutter_x") is not None:
+        out["gutter_x"] = int(round(out["gutter_x"] * sx))
+    if out.get("page_widths"):
+        out["page_widths"] = [round(v * sx, 1) for v in out["page_widths"]]
+    out["scale"] = [round(sx, 4), round(sy, 4)]
+    return out
 
 
 # ---------------------------------------------------------------- calibration
@@ -78,6 +111,7 @@ def calibrate_book(img, calib, layout="spread"):
     where the gutter sits, and sets the search area around the book.
     The reading direction (`flip`) is set separately (see pagenum.choose_flip)."""
     calib["layout"] = layout
+    img, (sx, sy) = work_image(img)
     generic = {k: v for k, v in calib.items() if k not in ("paper", "book", "roi")}
     det = detect(img, generic)
     if not det["ok"]:
@@ -101,7 +135,7 @@ def calibrate_book(img, calib, layout="spread"):
     m = int(0.12 * max(w, h))
     x0, y0 = max(0, x - m), max(0, y - m)
     calib["roi"] = [x0, y0, min(W, x + w + m) - x0, min(H, y + h + m) - y0]
-    return det
+    return scale_det(det, sx, sy)
 
 
 def set_machine_points(calib, px_pts, mm_pts):
@@ -147,7 +181,9 @@ def book_mask(img, calib):
     return np.where(d8 > thr, 255, 0).astype(np.uint8)
 
 
-def paper_mask(img, calib):
+def paper_mask(img, calib, level=0):
+    """level 1: the stricter threshold, Otsu again among the pixels above the
+    usual one (only for the brightness test, not the learned paper colour)."""
     roi = _roi_mask(img.shape, calib)
     paper = calib.get("paper") if calib.get("use_paper_colour") else None
     if paper:
@@ -164,6 +200,10 @@ def paper_mask(img, calib):
         score = cv2.GaussianBlur(score, (5, 5), 0)
         thr, _ = cv2.threshold(score[roi > 0].reshape(-1, 1), 0, 255,
                                cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        if level:
+            bright = score[(roi > 0) & (score > thr)]
+            if bright.size > 1000:
+                thr, _ = cv2.threshold(bright.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         m = np.where(score > thr, 255, 0).astype(np.uint8)
     m &= roi
     bm = book_mask(img, calib)
@@ -172,6 +212,44 @@ def paper_mask(img, calib):
     if bm is not None:
         m &= cv2.dilate(bm, np.ones((5, 5), np.uint8))
     return m, bm
+
+
+def _with_text(img, paper, reach=0.1):
+    """Adds the text-dense areas next to the paper found so far: a page in
+    shade can be no brighter than the plastic beside it, but only pages
+    carry rows of letters."""
+    h, w = paper.shape
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    letters = pagefit._ink(gray)[0].astype(np.float32)
+    k = max(9, int(0.04 * w) | 1)
+    dens = cv2.boxFilter(letters, -1, (k, k))
+    if dens.max() <= 0:
+        return paper
+    dense = (dens > 0.2 * np.percentile(dens[dens > 0], 99)).astype(np.uint8) * 255
+    r = max(3, int(reach * min(h, w)))
+    near = cv2.dilate(paper, np.ones((r, r), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(dense, 8)
+    out = paper.copy()
+    for i in range(1, n):
+        comp = lab == i
+        if (near[comp] > 0).mean() > 0.5:  # mostly beside the paper, not across the room
+            out[comp & (near > 0)] = 255
+    return out
+
+
+SOLID_FRAC = 0.12  # paper narrower than this (of the frame's short side) is not a page
+
+
+def _solid(mask, frac=SOLID_FRAC):
+    """Pages are big solid blocks. Bright things joined to them (a strip of
+    sunlight, glare on the clear cradle walls) are thin: fill the text holes,
+    then open with a square as wide as the thinnest page could be."""
+    h, w = mask.shape
+    filled = np.zeros_like(mask)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(filled, contours, -1, 255, -1)
+    k = max(3, int(frac * min(h, w)))
+    return cv2.morphologyEx(filled, cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
 
 
 def _blobs(mask, min_frac=0.03):
@@ -248,6 +326,17 @@ def fit_quad(contours):
     if quad is None:
         quad = cv2.boxPoints(cv2.minAreaRect(hull))
     return refine_quad(order_corners(quad), pts)
+
+
+def corner_error(quad):
+    """Largest difference of a corner from 90 degrees."""
+    q = np.asarray(quad, np.float64)
+    worst = 0.0
+    for i in range(4):
+        a, b = q[i - 1] - q[i], q[(i + 1) % 4] - q[i]
+        cos = a.dot(b) / max(np.hypot(*a) * np.hypot(*b), 1e-9)
+        worst = max(worst, abs(np.degrees(np.arccos(np.clip(cos, -1, 1))) - 90))
+    return worst
 
 
 def quad_problem(quad, shape):
@@ -330,18 +419,68 @@ def _fail(reason, **extra):
 
 def detect(img, calib):
     """Find the book. Returns a JSON-friendly dict; quads are canonical
-    TL, TR, BR, BL lists of [x, y] pixels."""
+    TL, TR, BR, BL lists of [x, y] pixels of `img`. A full-size frame is
+    searched at work size and the answer scaled back up."""
+    work, (sx, sy) = work_image(img)
+    det = scale_det(_detect(work, calib), sx, sy)
+    det["page_quad_mm"] = to_machine(calib, det.get("page_quad"))
+    det["book_quad_mm"] = to_machine(calib, det.get("book_quad"))
+    return det
+
+
+def _detect(img, calib):
     H, W = img.shape[:2]
     if img.mean() < 8:
         return _fail("camera sees nothing (frame is dark)")
     layout = calib.get("layout", "spread")
     flip = bool(calib.get("flip", False))
-    pm, bm = paper_mask(img, calib)
-    blobs = _blobs(pm)
-    if not blobs:
+    # Pale wood and the clear cradle walls in daylight can pass for paper:
+    # if the usual split gives no clean page outline, split again among the
+    # bright pixels only (pages ~180-200 there, plastic ~150, wood ~90-140).
+    # Candidate outlines, best first. The strict split (level 1) keeps out
+    # pale wood and plastic but can lose part of a page in shade; the box
+    # around its blobs still spans the whole book (one page gives the height,
+    # the other the width), and pages.fit_pages finds the real edges from the
+    # text. The looser masks and the hull fit are fallbacks.
+    tries, first_problem = [], None
+    masks = {}
+    for level in (1, 2, 0):
+        pm_l, bm_l = paper_mask(img, calib, min(level, 1))
+        if level == 2:  # strict paper plus the text beside it
+            pm_l = _with_text(img, _solid(pm_l))
+        masks[level] = (pm_l, bm_l, _blobs(_solid(pm_l)) or _blobs(pm_l))
+    # a hull fit follows perspective better than a box, so it goes first when
+    # it is already nearly rectangular (nothing of a page is missing)
+    order = [(1, "square hull"), (0, "square hull"), (1, "box"), (2, "box"), (0, "hull"), (0, "box"),
+             (1, "hull"), (2, "hull")]
+    ref = calib.get("book")
+    chosen = None
+    for level, kind in order:
+        pm_l, bm_l, blobs_l = masks[level]
+        if not blobs_l:
+            continue
+        if kind == "box":
+            q = order_corners(cv2.boxPoints(cv2.minAreaRect(np.vstack(blobs_l).reshape(-1, 2).astype(np.float32))))
+        else:
+            q = fit_quad(blobs_l)
+        q = canonical(np.float32(q), layout, flip)
+        prob = quad_problem(q, img.shape)
+        if prob is None and kind == "square hull" and corner_error(q) > 6:
+            continue
+        if prob is None:
+            w_, h_ = rect_size(q)
+            af = float(cv2.contourArea(q)) / (W * H)
+            if layout == "spread" and w_ < h_:
+                prob = "outline taller than wide"
+            elif ref and not (0.7 < af / ref["area_frac"] < 1.3 and 0.8 < (w_ / float(h_)) / ref["aspect"] < 1.25):
+                prob = "outline differs from the calibrated book"
+        if prob is None:
+            chosen = (q, None, pm_l, bm_l)
+            break
+        first_problem = first_problem or (q, prob, pm_l, bm_l)
+    if chosen is None and first_problem is None:
         return _fail("no paper found")
-    quad = canonical(fit_quad(blobs), layout, flip)
-    bad = quad_problem(quad, img.shape)
+    quad, bad, pm, bm = chosen or first_problem
     if bad:
         return _fail(bad, page_quad=quad.round(1).tolist())
     book_quad = None
@@ -417,7 +556,12 @@ def crop_pages(img, det, trim=0.01):
 
 
 def draw(img, det, extra_lines=()):
-    view = img.copy()
+    """The detection over the frame, at work size."""
+    view, (sx, sy) = work_image(img)
+    if (sx, sy) != (1.0, 1.0):
+        det = scale_det(det, 1.0 / sx, 1.0 / sy)
+    else:
+        view = img.copy()
     if det.get("book_quad"):
         cv2.polylines(view, [np.int32(det["book_quad"]).reshape(-1, 1, 2)], True, (255, 128, 0), 2)
     if det.get("page_quad"):

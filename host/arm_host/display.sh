@@ -3,7 +3,8 @@
 #   ~/arm/arm_host/display.sh          start it (it waits for the app)
 #   ~/arm/arm_host/display.sh stop     take it off the screen
 # It runs Chromium in its own profile, starts it again if it crashes, and keeps
-# the screen from blanking and locking while it is up (as a video player does).
+# the screen from blanking while it is up (as a video player does). It also
+# turns the desktop's lock screen off and unlocks it: there is no keyboard.
 # The display itself takes no input: the number pad drives it (keypad.py).
 PROFILE="$HOME/.config/page-turner-display"
 STOPFILE="$PROFILE.stop"
@@ -34,8 +35,17 @@ case "$1" in
     exit 0 ;;
 esac
 
-# keep the screen awake for as long as this runs
-( while [ ! -e "$STOPFILE" ]; do xdg-screensaver reset 2>/dev/null; sleep 50; done ) &
+# The machine has no keyboard, so the desktop must never sit behind its lock
+# screen: the Jetson logs in by itself and then locks at once. Turn the lock
+# off, and unlock the screen session, now and every 50 s while this runs.
+unlock() {
+  gsettings set org.gnome.desktop.lockdown disable-lock-screen true 2>/dev/null
+  gsettings set org.gnome.desktop.screensaver lock-enabled false 2>/dev/null
+  seat=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$4 == "seat0" {print $1; exit}')
+  [ -n "$seat" ] && loginctl unlock-session "$seat" 2>/dev/null
+}
+unlock
+( while [ ! -e "$STOPFILE" ]; do unlock; xdg-screensaver reset 2>/dev/null; sleep 50; done ) &
 
 while [ ! -e "$STOPFILE" ]; do
   URL=""

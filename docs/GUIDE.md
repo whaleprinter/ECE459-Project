@@ -96,7 +96,7 @@ A different keypad needs its own vendor and product in the rule and `--match` (o
 
 **The stop on the keypad is software**, like the stop on the screens: it needs the Jetson, the app and the USB link working.
 
-To start the display (it waits for the app) or take it off the screen:
+`start.sh` starts the display with everything else. To start it alone (it waits for the app) or take it off the screen:
 
 ```bash
 ssh lalitha@192.168.55.1 '~/arm/arm_host/display.sh'
@@ -118,7 +118,7 @@ To undo that:
 ssh lalitha@192.168.55.1 'rm ~/.config/autostart/page-turner-display.desktop'
 ```
 
-- **The screen lock:** while the display runs, it keeps the screen from blanking and locking. It can't unlock a screen that is already locked: use a keyboard at the Jetson.
+- **The screen lock:** the machine has no keyboard, so the desktop's lock screen is off for `lalitha` (`org.gnome.desktop.lockdown disable-lock-screen` true, `lock-enabled` false), as are blanking and suspending when idle. The Jetson logs in by itself at power-on and then locks at once, so `display.sh` also turns the lock off and unlocks the screen when it starts and every 50 s while it runs. `start.sh` starts the display too. To have a lock screen again, set `disable-lock-screen` back to false and `lock-enabled` to true, and stop the display.
 - **Size:** it is scaled for the 1024 x 768 screen. Change it with `PAGE_TURNER_DISPLAY_SCALE` (default 1.25).
 - **Logs:** `~/arm/display.log`.
 - **The old view-only console** is still at `/console?display`, for a screen with no keypad.

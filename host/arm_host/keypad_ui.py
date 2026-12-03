@@ -23,15 +23,24 @@ The keys, with the label printed for each:
   3      TURNS       recent turns
 
 Each key is matched in both Num Lock states (KP8 or UP, and so on), because
-some keypads switch codes by themselves. Anything this can do, the console
-can do too: start, pause, resume, next page, finish, answer a question, the
-stop and its release, and saying the position is right after a stop. Setup,
-homing and tuning stay on the main screen.
+some keypads switch codes by themselves. A session runs from here: start,
+pause, resume, next page, finish, answer a question, the stop and its
+release, and saying the position is right after a stop. The Machine screen
+homes the arm, goes to rest, parks, switches the motors and clears an alarm;
+each goes through the same check as the main screen's buttons (need_idle),
+and anything that moves the arm or turns the motors off takes OK twice. The
+Switch test and Diagnostics screens only look. Tuning, the turn settings and
+raw commands stay on the main screen.
 """
 import threading
 import time
 
 from supervisor import Busy, CamError
+
+CONFIRM_S = 4.0        # a move asks for OK twice, the second within this long
+# The switch inputs, as the Mega Shield labels their connectors
+SWITCHES = [("theta_min", "θ min", "J202"), ("theta_max", "θ max", "J203"), ("r_min", "r min", "J302"),
+            ("touch", "Touch (boom)", "J303")]
 
 # What each key means, from its Linux name (both Num Lock states)
 KEYS = {
@@ -65,8 +74,9 @@ TOAST_S = 4.0
 CONNECTED_S = 5.0      # a keypad heard from in this long counts as connected
 FAST_AFTER_S = 1.0     # holding an arrow this long changes page numbers by 10
 
-MENU = [("setup", "Session settings"), ("camera", "Camera view"), ("turns", "Recent turns"),
-        ("arm", "Arm status"), ("display", "Display"), ("keytest", "Key test"), ("home", "Back to status")]
+MENU = [("setup", "Session settings"), ("machine", "Machine: home, rest, park, motors"), ("switches", "Switch test"),
+        ("diag", "Diagnostics"), ("camera", "Camera view"), ("turns", "Recent turns"), ("display", "Display"),
+        ("keytest", "Key test"), ("home", "Back to status")]
 SCREENS = [m[0] for m in MENU] + ["menu"]
 
 
@@ -86,6 +96,9 @@ class KeypadUI:
         self.theme = "light"
         self.camera_home = False
         self.draft = {"first": 1, "last": 0, "interval": 45, "sheets": 1, "timer_on": True, "hand": 0}
+        self.confirm = None               # (machine row, time) waiting for its second OK
+        self.job = None                   # the machine action running now, a thread
+        self.job_label = ""
         self.alive = True
         threading.Thread(target=self._tick_loop, daemon=True).start()
 
@@ -110,10 +123,8 @@ class KeypadUI:
         try:
             fn(*args)
             return True
-        except (Busy, ValueError, CamError) as e:
-            self.toast(_sentence(str(e)))
-        except Exception as e:   # anything else: still never take the keypad down
-            self.toast(_sentence("that didn't work: %s" % e))
+        except Exception as e:   # a refusal or a failure: say it, never take the keypad down
+            self.toast(_sentence(str(e) or type(e).__name__))
         return False
 
     # ----- keys -----
@@ -155,6 +166,8 @@ class KeypadUI:
 
     def _press(self, meaning, repeat, now):
         sup, s = self._sup(), self._session()
+        if self.confirm and not (meaning == "ok" and self.screen == "machine"):
+            self.confirm = None
         if meaning == "help":
             self.help = not self.help
             return
@@ -271,9 +284,169 @@ class KeypadUI:
                 else:
                     self.cursor = (self.cursor + 1) % len(rows)
             return
+        if self.screen == "machine":
+            rows = self.machine_rows()
+            if meaning in ("up", "down"):
+                self.cursor = (self.cursor + (1 if meaning == "down" else -1)) % len(rows)
+            elif meaning == "ok":
+                self._machine_ok(rows[self.cursor], now)
+            return
+        if self.screen == "switches" and meaning == "ok":
+            if self._try(lambda: self.ui.need_link().reset_switch_test()):
+                self.toast("Counts cleared. Press and release each switch by hand.")
+            return
+        if self.screen == "diag" and meaning in ("up", "down"):
+            n = len(self.diagnostics())
+            self.cursor = max(0, min(max(0, n - 1), self.cursor + (8 if meaning == "down" else -8)))
+            return
         if self.screen == "turns" and meaning in ("up", "down"):
             n = len(self._session()["turns"])
             self.cursor = max(0, min(max(0, n - 1), self.cursor + (1 if meaning == "down" else -1)))
+
+    # ----- the machine screen -----
+    def _link_status(self):
+        link = self.ui.link
+        return (link.status if link and link.alive else {}) or {}
+
+    def machine_rows(self):
+        st = self._link_status()
+        motors = st.get("motors")
+        both_on = motors in (None, "theta,r")
+        alarm = st.get("alarm") not in (None, "none") or bool(self.ui.link and self.ui.link.alarm)
+        return [
+            {"key": "home_all", "label": "Home both axes", "move": True,
+             "text": {"theta,r": "Homed", "none": "Not homed"}.get(st.get("homed"), "Part homed") if st else "—"},
+            {"key": "home_r", "label": "Home r only", "move": True},
+            {"key": "home_t", "label": "Home θ only", "move": True},
+            {"key": "rest", "label": "Go to rest", "move": True},
+            {"key": "park", "label": "Park, then motors off", "move": True},
+            {"key": "motors_off" if both_on else "motors_on", "label": "Motors off" if both_on else "Motors on",
+             "move": both_on, "text": "On" if both_on else ("Off" if motors == "none" else motors)},
+            {"key": "clear", "label": "Clear the alarm", "move": False, "text": "Alarm" if alarm else "None"},
+        ]
+
+    WARN = {"home_all": "r goes in to its switch, then θ to its left switch.",
+            "home_r": "r goes in to its switch.", "home_t": "θ goes to its left switch.",
+            "rest": "The arm goes to its rest pose.", "park": "r goes out, θ to its max, then the motors go off.",
+            "motors_off": "The arm may drop when the motors go off. Hold it."}
+
+    def _machine_ok(self, row, now):
+        key = row["key"]
+        if row.get("move") and not (self.confirm and self.confirm[0] == key and now - self.confirm[1] < CONFIRM_S):
+            self.confirm = (key, now)
+            self.toast("Press OK again to %s. %s Keep clear." % (row["label"].lower(), self.WARN.get(key, "")))
+            return
+        self.confirm = None
+        self.toast_until = 0.0            # the "press OK again" note gives way to the working line
+        self._run_job(row["label"], key)
+
+    def _run_job(self, label, key):
+        if self.job and self.job.is_alive():
+            self.toast("Still busy: %s." % self.job_label)
+            return
+        ui = self.ui
+
+        def motors_on(link, axis=None):
+            # Always: the status report can be 0.25 s old, and j_mega skips a motor that is already on
+            link.set_motors(True, axis)
+
+        def act():
+            link = ui.need_idle()            # the same check as the main screen: stop, session, moving
+            if key == "home_all":
+                motors_on(link)
+                link.home("all")
+            elif key in ("home_r", "home_t"):
+                axis = "R" if key == "home_r" else "T"
+                motors_on(link, axis)
+                link.home(axis)
+            elif key == "rest":
+                ui.turner.go_rest()
+            elif key == "park":
+                ui.turner.park()
+            elif key == "motors_off":
+                link.set_motors(False)
+            elif key == "motors_on":
+                link.set_motors(True)
+            elif key == "clear":
+                reply = link.send("CLEAR")
+                if reply != "ok":
+                    raise RuntimeError(reply)
+
+        def run():
+            if self._try(act):
+                self.toast("%s: done." % label)
+            self.job_label = ""
+
+        self.job_label = label
+        self.job = threading.Thread(target=run, daemon=True)
+        self.job.start()
+
+    # ----- what the switch test and diagnostics show -----
+    def switch_rows(self):
+        link = self.ui.link
+        st = self._link_status()
+        cfg = link.config if link else {}
+        live = st.get("inputs")
+        live = live.split(",") if isinstance(live, str) else None
+        seen = link.switch_test if link else {}
+        rows = []
+        for key, label, port in SWITCHES:
+            pin = cfg.get("pin_" + key)
+            fitted = pin is None or (isinstance(pin, (int, float)) and pin >= 0)
+            c = seen.get(key) or {"presses": 0, "releases": 0}
+            rows.append({"label": label, "port": port if pin is None else ("%s, D%d" % (port, pin) if fitted else "Not fitted"),
+                         "now": "—" if not fitted or live is None else ("Pressed" if key in live else "Released"),
+                         "down": bool(live and key in live), "taps": c.get("presses", 0),
+                         "pass": c.get("presses", 0) > 0 and c.get("releases", 0) > 0})
+        return {"rows": rows, "live": live is not None, "connected": bool(link and link.alive)}
+
+    def diagnostics(self):
+        """[section, name, value] rows for the Diagnostics screen."""
+        ui, sup, link = self.ui, self._sup(), self.ui.link
+        st = self._link_status()
+        out = []
+        add = lambda sec, k, v: out.append([sec, k, "—" if v in (None, "") else str(v)])
+        add("Mega", "Link", {"good": "Good", "stale": "Slow", "lost": "Lost"}.get(sup.link_state(), sup.link_state()))
+        if link:
+            stats = link.stats
+            add("Mega", "Port", link.port.path)
+            add("Mega", "State", st.get("state"))
+            add("Mega", "Homed", st.get("homed"))
+            if isinstance(st.get("theta"), (int, float)):
+                add("Mega", "Position", "θ %.2f°, r %.2f mm" % (st["theta"], st["r"]))
+            add("Mega", "Motors", st.get("motors"))
+            add("Mega", "Pump", st.get("pump"))
+            add("Mega", "Alarm", link.alarm or st.get("alarm"))
+            add("Mega", "Switches", st.get("limits"))
+            add("Mega", "Inputs", st.get("inputs"))
+            add("Mega", "Restarts", link.reboots)
+            add("Mega", "Lines", "%s sent, %s received" % (stats.get("sent"), stats.get("received")))
+            add("Mega", "Replies", "%s ok, %s err" % (stats.get("ok"), stats.get("err")))
+            if stats.get("last_reply_ms") is not None:
+                add("Mega", "Reply time", "%s ms, max %s ms" % (stats["last_reply_ms"], stats["max_reply_ms"]))
+            micro = [l for l in link.firmware if l.startswith("microstepping")]
+            add("Mega", "Firmware", micro[0].replace("microstepping: ", "") if micro else "j_mega" if link.config_from_mega else None)
+            add("Mega", "Last event", link.last_event)
+        add("Session", "State", sup.s["state"])
+        add("Session", "Turns", "By the arm" if sup.mode() == "arm" else "By hand")
+        add("Session", "Stop", "On" if sup.latched else "Off")
+        add("Camera", "Camera", "Answering" if sup.cam_ok else "Not answering")
+        add("Keypad", "Keypad", "Connected" if self.connected() else "Not heard from")
+        try:
+            j = ui.jetson.snapshot()
+            add("Jetson", "Temperature", "%s °C" % j.get("hottest_c") if j.get("hottest_c") is not None else None)
+            add("Jetson", "CPU", "%s%%" % j.get("cpu_percent") if j.get("cpu_percent") is not None else None)
+            mem = j.get("memory") or {}
+            add("Jetson", "Memory", "%s of %s MB" % (mem.get("used_mb"), mem.get("total_mb")) if mem else None)
+            add("Jetson", "Disk free", "%s GB" % j.get("disk_free_gb"))
+            add("Jetson", "Addresses", ", ".join(j.get("addresses") or []))
+        except Exception as e:
+            add("Jetson", "Health", "unreadable: %s" % e)
+        with ui.log_lock:
+            tail = list(ui.log_lines[-6:])
+        for line in tail:
+            add("Log", "", line)
+        return out
 
     def _display_rows(self):
         return [{"key": "theme", "label": "Colours", "text": "Dark" if self.theme == "dark" else "Light"},
@@ -376,6 +549,11 @@ class KeypadUI:
                 "hold": hold, "toast": self.toast_text if now < self.toast_until else "",
                 "keytest": self.keytest, "theme": self.theme, "camera_home": self.camera_home,
                 "connected": self.connected(), "hints": self._hints(), "legend": LEGEND,
+                "machine": self.machine_rows() if self.screen == "machine" else [],
+                "busy": self.job_label if self.job and self.job.is_alive() else "",
+                "confirm": self.confirm[0] if self.confirm and now - self.confirm[1] < CONFIRM_S else "",
+                "switches": self.switch_rows() if self.screen == "switches" else None,
+                "diag": self.diagnostics() if self.screen == "diag" else [],
             }
 
     def _hints(self):
@@ -397,7 +575,15 @@ class KeypadUI:
             return [("8 2", "Row"), ("4 6", "Change")] + go + [("7", "Back")]
         if self.screen == "keytest":
             return [("7", "Back"), ("0", "Still stops")]
-        if self.screen in ("camera", "turns", "arm"):
+        if self.screen == "machine":
+            if self.confirm and time.time() - self.confirm[1] < CONFIRM_S:
+                return [("5", "Again: do it"), ("7", "Cancel"), ("0", "Stop")]
+            return [("8 2", "Choose"), ("5", "Do it (moves: twice)"), ("7", "Back"), ("0", "Stop")]
+        if self.screen == "switches":
+            return [("5", "Clear the counts"), ("7", "Back"), ("0", "Stop")]
+        if self.screen == "diag":
+            return [("8 2", "Scroll"), ("7", "Back"), ("0", "Stop")]
+        if self.screen in ("camera", "turns"):
             return [("7", "Back"), ("9", "Menu"), ("0", "Stop")]
         if state in ("running", "pausing"):
             return [("+", "Next page"), ("Enter", "Pause"), ("-", "Timer"), ("0", "Stop")]

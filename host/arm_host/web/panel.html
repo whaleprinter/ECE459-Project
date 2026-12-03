@@ -58,11 +58,24 @@
       <div id="turnsList" class="panel-turns"></div>
     </section>
 
-    <!-- ARM -->
-    <section class="pv" data-screen="arm" hidden>
-      <h1 class="con-head" id="armHead">Arm</h1>
-      <p class="con-sub">Set up, home and tune on the main screen.</p>
-      <dl class="panel-kv" id="armKv"></dl>
+    <!-- MACHINE: home, rest, park, motors -->
+    <section class="pv" data-screen="machine" hidden>
+      <h1 class="con-head" id="machHead">Machine</h1>
+      <p class="con-sub" id="machSub"></p>
+      <ol class="panel-list panel-fields panel-tight" id="machList"></ol>
+    </section>
+
+    <!-- SWITCH TEST: nothing moves -->
+    <section class="pv" data-screen="switches" hidden>
+      <h1 class="con-head">Switch test</h1>
+      <p class="con-sub" id="swSub">Press and release each switch by hand. Nothing moves.</p>
+      <div class="panel-sw" id="swTable"></div>
+    </section>
+
+    <!-- DIAGNOSTICS -->
+    <section class="pv" data-screen="diag" hidden>
+      <h1 class="con-head">Diagnostics</h1>
+      <div class="panel-diag" id="diagList"></div>
     </section>
 
     <!-- KEY TEST -->
@@ -97,6 +110,7 @@
       <div class="panel-keymap" id="keymap"></div>
     </section>
 
+    <p class="panel-busy" id="busy" hidden></p>
     <div class="panel-hold" id="hold" hidden><span id="holdLabel"></span><div class="bar"><div id="holdBar" style="width: 0"></div></div></div>
     <p class="panel-toast" id="toast" hidden></p>
   </main>

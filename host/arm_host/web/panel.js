@@ -54,22 +54,42 @@ function renderTurns(s, kp) {
   }));
 }
 
-function renderArm() {
-  const m = st.mega, x = (m && m.status) || {}, t = st.turn || {};
-  const homed = { "theta,r": "θ and r", theta: "θ only", r: "r only", none: "Not homed" }[x.homed] || "—";
-  $("armHead").textContent = !st.connected ? "The arm is not connected." : x.homed === "theta,r" ? "The arm is ready." : "The arm needs setting up.";
-  const rows = [
-    ["Link", st.safety.link === "good" ? "Good" : st.safety.link === "stale" ? "Slow" : "Lost"],
-    ["State", x.state || "—"], ["Homed", homed],
-    ["Position", typeof x.theta === "number" ? `θ ${x.theta.toFixed(1)}°, r ${x.r.toFixed(1)} mm` : "—"],
-    ["Motors", x.motors ? (x.motors === "none" ? "Off" : x.motors === "theta,r" ? "On" : x.motors) : "—"],
-    ["Pump", x.pump ? (x.pump === "1" || x.pump === "on" ? "On" : "Off") : "—"],
-    ["Alarm", x.alarm && x.alarm !== "none" ? x.alarm : "None"],
-    ["Turns", st.session.mode === "arm" ? "By the arm" : "By hand"],
-  ];
-  if (t.problems && t.problems.length) rows.push(["Turn setup", t.problems[0]]);
-  const box = $("armKv"); box.textContent = "";
-  rows.forEach(([k, v]) => { box.appendChild(el("dt", "", k)); box.appendChild(el("dd", "", v)); });
+function renderMachine(kp) {
+  const x = (st.mega && st.mega.status) || {};
+  const homed = { "theta,r": "θ and r homed", theta: "θ homed, r not", r: "r homed, θ not", none: "Not homed" }[x.homed] || "No status";
+  $("machHead").textContent = !st.connected ? "The arm is not connected." : x.homed === "theta,r" ? "The arm is ready." : "The arm needs homing.";
+  $("machSub").textContent = (typeof x.theta === "number" ? `${homed}. θ ${x.theta.toFixed(1)}°, r ${x.r.toFixed(1)} mm. ` : homed + ". ")
+    + (x.state ? `Mega ${x.state}.` : "");
+  listRows($("machList"), kp.machine.map(r => ({ label: r.label + (r.key === kp.confirm ? "  (press OK again)" : ""), text: r.text })), kp.cursor);
+  [...$("machList").children].forEach((li, i) => li.classList.toggle("armed", kp.machine[i] && kp.machine[i].key === kp.confirm));
+}
+
+function renderSwitches(kp) {
+  const sw = kp.switches || { rows: [], live: false, connected: false };
+  const passed = sw.rows.filter(r => r.pass).length;
+  $("swSub").textContent = !sw.connected ? "The Mega is not connected." : !sw.live ? "This firmware does not report its switch inputs."
+    : `Press and release each switch by hand. Nothing moves. ${passed} of ${sw.rows.length} passed.`;
+  const box = $("swTable"); box.textContent = "";
+  ["Switch", "Port", "Now", "Taps"].forEach(h => box.appendChild(el("span", "head", h)));
+  sw.rows.forEach(r => {
+    box.appendChild(el("span", "", r.label)); box.appendChild(el("span", "dim", r.port));
+    box.appendChild(el("span", r.down ? "down" : "", r.now));
+    box.appendChild(el("span", r.pass ? "pass" : "dim", r.pass ? `${r.taps}, passed` : String(r.taps)));
+  });
+}
+
+function renderDiag(kp) {
+  const rows = kp.diag.slice(kp.cursor, kp.cursor + 14);
+  const box = $("diagList"); box.textContent = "";
+  let sec = kp.cursor > 0 && kp.diag[kp.cursor - 1] ? kp.diag[kp.cursor - 1][0] : "";
+  rows.forEach(([s, k, v]) => {
+    if (s !== sec) { box.appendChild(el("p", "panel-diag-sec", s)); sec = s; }
+    const line = el("p", "panel-diag-row" + (k ? "" : " log"));
+    if (k) line.appendChild(el("span", "k", k));
+    line.appendChild(el("span", "v", v));
+    box.appendChild(line);
+  });
+  if (kp.cursor + 14 < kp.diag.length) box.appendChild(el("p", "panel-diag-more", "More below: press 2"));
 }
 
 function renderKeytest(kp) {
@@ -134,13 +154,17 @@ function render() {
   if (kp.screen === "setup") renderSetup(s, kp);
   if (kp.screen === "display") listRows($("displayList"), kp.fields, kp.cursor);
   if (kp.screen === "turns") renderTurns(s, kp);
-  if (kp.screen === "arm") renderArm();
+  if (kp.screen === "machine") renderMachine(kp);
+  if (kp.screen === "switches") renderSwitches(kp);
+  if (kp.screen === "diag") renderDiag(kp);
   if (kp.screen === "keytest") renderKeytest(kp);
   if (kp.screen === "camera") $("camHead").textContent = s.left === null ? "Camera" : `Camera, pages ${s.left} and ${s.left + 1}`;
 
+  show("busy", !!kp.busy);
+  $("busy").textContent = kp.busy ? `${kp.busy}: working. STOP (0) stops it.` : "";
   show("hold", !!kp.hold);
   if (kp.hold) { $("holdLabel").textContent = `Keep holding: ${kp.hold.label}`; $("holdBar").style.width = kp.hold.pct + "%"; }
-  show("toast", !!kp.toast);
+  show("toast", !!kp.toast && !kp.busy);
   $("toast").textContent = kp.toast;
 
   renderSide(s, f);

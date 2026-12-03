@@ -259,6 +259,94 @@ class Screens(Rig):
         self.assertEqual(self.kp.snapshot()["hints"], [(".", "Hold: release the stop")])
 
 
+class Machine(Rig):
+    def row(self, key):
+        self.kp.screen = "machine"
+        self.kp.cursor = [r["key"] for r in self.kp.machine_rows()].index(key)
+
+    def test_moves_need_ok_twice(self):
+        self.ui.link.set_motors(False)             # un-homes both axes
+        self.assertTrue(wait(lambda: self.ui.link.status.get("homed") == "none"))
+        self.row("home_all")
+        self.press("KP5")
+        time.sleep(0.3)
+        self.assertEqual(self.ui.link.status.get("homed"), "none", "one OK must not move the arm")
+        self.assertIn("again", self.kp.snapshot()["toast"])
+        self.press("KP5")
+        self.assertTrue(wait(lambda: self.ui.link.status.get("homed") == "theta,r", 15), "homed from motors off")
+        self.assertTrue(wait(lambda: "done" in self.kp.snapshot()["toast"]))
+
+    def test_another_key_cancels_the_second_ok(self):
+        self.ui.link.set_motors(False)
+        self.row("home_all")
+        self.press("KP5", "KP2", "KP8", "KP5")     # OK, move away and back, OK: that's a first OK again
+        time.sleep(0.3)
+        self.assertIsNone(self.kp.job)
+        self.assertEqual(self.ui.link.status.get("homed"), "none")
+
+    def test_second_ok_too_late(self):
+        self.row("rest")
+        self.press("KP5")
+        self.kp.confirm = (self.kp.confirm[0], time.time() - 5)
+        self.press("KP5")
+        self.assertIsNone(self.kp.job)
+
+    def test_refused_while_a_session_runs(self):
+        self.start_session()
+        self.row("home_all")
+        self.press("KP5", "KP5")
+        self.assertTrue(wait(lambda: "session" in self.kp.snapshot()["toast"].lower()))
+        self.assertEqual(self.sup.s["state"], "running")
+
+    def test_refused_while_stopped(self):
+        self.press("KP0")
+        self.kp.screen = "machine"
+        self.press("KP5", "KP5")
+        self.assertIsNone(self.kp.job)
+        self.assertIn("RELEASE", self.kp.snapshot()["toast"])
+
+    def test_motors_off_needs_ok_twice(self):
+        self.row("motors_off")
+        self.press("KP5")
+        time.sleep(0.3)
+        self.assertEqual(self.ui.link.status.get("motors"), "theta,r")
+        self.press("KP5")
+        self.assertTrue(wait(lambda: self.ui.link.status.get("motors") == "none"))
+        self.assertEqual(self.kp.machine_rows()[5]["key"], "motors_on")
+
+    def test_stop_stops_homing(self):
+        self.ui.link.set_motors(False)
+        self.row("home_all")
+        self.press("KP5", "KP5")
+        self.assertTrue(wait(lambda: self.ui.link.status.get("state") == "homing", 5))
+        self.press("KP0")
+        self.assertTrue(self.sup.latched)
+        self.assertTrue(wait(lambda: not self.kp.job.is_alive(), 10))
+        self.assertNotEqual(self.ui.link.status.get("homed"), "theta,r")
+
+
+class Looking(Rig):
+    def test_switch_test_counts_and_clears(self):
+        self.ui.link.switch_test["theta_min"].update(presses=2, releases=2)
+        self.kp.screen = "switches"
+        rows = self.kp.snapshot()["switches"]["rows"]
+        self.assertTrue(rows[0]["pass"])
+        self.press("KP5")
+        self.assertFalse(self.kp.snapshot()["switches"]["rows"][0]["pass"])
+        self.assertEqual([r["label"] for r in rows], ["θ min", "θ max", "r min", "Touch (boom)"])
+
+    def test_diagnostics(self):
+        self.kp.screen = "diag"
+        diag = self.kp.snapshot()["diag"]
+        names = [(sec, k) for sec, k, _ in diag]
+        for want in [("Mega", "Link"), ("Mega", "Homed"), ("Camera", "Camera"), ("Keypad", "Keypad"), ("Jetson", "Disk free")]:
+            self.assertIn(want, names)
+        self.press("KP2")
+        self.assertEqual(self.kp.cursor, min(8, len(diag) - 1))
+        self.press("KP8")
+        self.assertEqual(self.kp.cursor, 0)
+
+
 class Watching(Rig):
     def test_heartbeat_counts_as_watching(self):
         self.sup.last_client = 0.0

@@ -56,7 +56,7 @@ ssh lalitha@192.168.55.1 'tail -n 40 ~/arm/arm_ui.log; tail -n 20 ~/vision/serve
 
 ### The display and the number pad on the machine
 
-The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/panel), and the USB number pad drives it. Together they run a session without the Mac: start, pause, next page, finish, answer the questions a session asks, and the emergency stop. Setup, homing, tuning and the page-turn settings stay on the main screen.
+The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/panel), and the USB number pad drives it. Together they run the machine without the Mac: home it, check its switches and its health, then run a session (start, pause, next page, finish, answer the questions a session asks), with the emergency stop on key 0 throughout. Tuning, the page-turn settings, the camera calibration and raw commands stay on the main screen.
 
 **The keys.** Print the labels in `docs/keypad-labels.html` (open it in a browser, pick the size of your key tops, print at 100%):
 
@@ -76,7 +76,13 @@ The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/pane
 
 The bar along the bottom of the screen always shows the keys that do something right now. Num Lock is ignored: both kinds of code a keypad can send work.
 
-**The screens.** Status (the home screen), Menu, Session settings (starting page, last page, seconds a page, sheets each turn, timer; while paused also sheets turned by hand), Camera, Recent turns, Arm status, Display (light or dark, camera on the status screen) and Key test (press a key to see its name and job; BACK leaves, STOP still stops). Three things cover the screen when they happen, in this order: the stop, the position check after a stop mid-move (press OK if the readout matches the arm), and a question from the session (up and down to choose, OK to answer).
+**The screens.** Status (the home screen) and, from MENU (9):
+
+- **Session settings:** starting page, last page, seconds a page, sheets each turn, timer; while paused also sheets turned by hand.
+- **Machine:** home both axes, r only or θ only (the motors are switched on first), go to rest, park then motors off, motors on or off, clear the alarm. Anything that moves the arm, or turns the motors off (the arm may drop), takes OK twice: the first OK says what will happen, the second within 4 s does it, and any other key cancels. A move runs in the background with a line saying so; STOP (0) stops it. Each action goes through the same check as the main screen's buttons, so it is refused while the stop is on, a session runs or the arm is moving.
+- **Switch test:** each switch's connector and pin, whether it is pressed now, and how many times it was tapped; a switch passes once it has been pressed and released. Nothing moves. OK clears the counts.
+- **Diagnostics:** the link to the Mega (port, state, position, motors, pump, alarm, switches, replies, firmware, last event), the session, the camera, the keypad, the Jetson's health and the last log lines. Up and down scroll.
+- **Camera, Recent turns, Display** (light or dark, camera on the status screen) and **Key test** (press a key to see its name and job; BACK leaves, STOP still stops). Three things cover the screen when they happen, in this order: the stop, the position check after a stop mid-move (press OK if the readout matches the arm), and a question from the session (up and down to choose, OK to answer).
 
 **How it works.** `keypad.py` reads the keypad, takes it for itself so its keys never type into the desktop, and sends each key to the app. The app (`keypad_ui.py`) decides what each key does and keeps the screen's state; the panel only draws it. A working keypad counts as a way to stop the arm, so while it is connected a session runs without the Mac. If it is unplugged, the session pauses as it would with no screen watching. The panel itself sends nothing.
 

@@ -199,3 +199,20 @@ body.pt { min-height: 100vh; }
 .panel-key.wide { grid-column: span 2; }
 .panel-key.tall { grid-row: span 2; }
 .panel-key.unused { opacity: .5; }
+.panel-tight { font-size: 23px; }
+.panel-tight li { padding-top: 3px; padding-bottom: 3px; }
+.panel-list li.armed, .panel-list li.armed .panel-row-value { color: var(--stop); }
+.pt[data-theme="dark"] .panel-list li.armed, .pt[data-theme="dark"] .panel-list li.armed .panel-row-value { color: var(--accent); }
+.panel-sw { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, .8fr) minmax(0, .9fr); gap: 6px 18px; font-size: 24px; margin-top: 18px; align-content: start; }
+.panel-sw .head { color: var(--muted); font-size: 18px; border-bottom: 1px solid var(--line); }
+.panel-sw .dim { color: var(--muted); }
+.panel-sw .down { color: var(--accent); }
+.panel-sw .pass { color: var(--text); }
+.panel-diag { margin-top: 8px; font-size: 18px; line-height: 1.35; overflow: hidden; }
+.panel-diag-sec { color: var(--accent); margin-top: 6px !important; }
+.panel-diag-row { display: flex; gap: 14px; }
+.panel-diag-row .k { color: var(--muted); flex: 0 0 120px; }
+.panel-diag-row.log { font-size: 15px; color: var(--muted); }
+.panel-diag-more { color: var(--muted); font-style: italic; margin-top: 4px !important; }
+.panel-busy { position: absolute; left: 0; right: 0; bottom: 0; background: var(--background); color: var(--accent); font-size: 22px; border-top: 2px solid var(--accent); padding-top: 6px; }
+

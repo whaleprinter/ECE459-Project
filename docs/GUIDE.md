@@ -54,13 +54,49 @@ To read the logs:
 ssh lalitha@192.168.55.1 'tail -n 40 ~/arm/arm_ui.log; tail -n 20 ~/vision/serve.log'
 ```
 
-### The display on the machine
+### The display and the number pad on the machine
 
-The HDMI screen on the Jetson shows the console in view-only mode (http://127.0.0.1:8000/console?display): status, pages, countdown, the cycle step, and whether the stop is on. It is not a touchscreen, so it has no buttons, and its stop block says to stop from the main screen. The app refuses every command from it.
+The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/panel), and the USB number pad drives it. Together they run a session without the Mac: start, pause, next page, finish, answer the questions a session asks, and the emergency stop. Setup, homing, tuning and the page-turn settings stay on the main screen.
 
-It doesn't count as a screen that's watching. If the main screen goes away during a session, the session still pauses, even with the display up.
+**The keys.** Print the labels in `docs/keypad-labels.html` (open it in a browser, pick the size of your key tops, print at 100%):
 
-To start it (it waits for the app) or take it off the screen:
+| Key | Label | Does |
+|---|---|---|
+| 0 (wide) | STOP | Emergency stop, one press, from any screen |
+| . | RELEASE | Hold 2 s to release the stop |
+| Enter (tall) | START / PAUSE | Start (opens the session settings first, press it again to start), pause, resume |
+| + (tall) | NEXT PAGE | Turn the page now |
+| − | TIMER | Timer on or off |
+| * | FINISH | Hold 2 s to finish the session |
+| / | HELP | The key map, on screen |
+| 8 2 4 6 | arrows | Move, change values. Holding left or right on a page number moves it by 10 |
+| 5 | OK | Select, confirm |
+| 7 / 9 | BACK / MENU | |
+| 1 / 3 | CAMERA / TURNS | Live camera view, recent turns |
+
+The bar along the bottom of the screen always shows the keys that do something right now. Num Lock is ignored: both kinds of code a keypad can send work.
+
+**The screens.** Status (the home screen), Menu, Session settings (starting page, last page, seconds a page, sheets each turn, timer; while paused also sheets turned by hand), Camera, Recent turns, Arm status, Display (light or dark, camera on the status screen) and Key test (press a key to see its name and job; BACK leaves, STOP still stops). Three things cover the screen when they happen, in this order: the stop, the position check after a stop mid-move (press OK if the readout matches the arm), and a question from the session (up and down to choose, OK to answer).
+
+**How it works.** `keypad.py` reads the keypad, takes it for itself so its keys never type into the desktop, and sends each key to the app. The app (`keypad_ui.py`) decides what each key does and keeps the screen's state; the panel only draws it. A working keypad counts as a way to stop the arm, so while it is connected a session runs without the Mac. If it is unplugged, the session pauses as it would with no screen watching. The panel itself sends nothing.
+
+**Once: let the reader use the keypad.** Reading a keyboard needs permission. This rule gives it for this keypad only (USB `1c4f:0002`), not for every keyboard. On the Jetson, with your password:
+
+```bash
+ssh -t lalitha@192.168.55.1 'sudo cp ~/arm/arm_host/99-page-turner-keypad.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input'
+```
+
+`start.sh` starts the reader with the app; its log is `~/arm/keypad.log`. To see what the Jetson finds:
+
+```bash
+ssh lalitha@192.168.55.1 'python3 ~/arm/arm_host/keypad.py --list'
+```
+
+A different keypad needs its own vendor and product in the rule and `--match` (or `--device /dev/input/eventN`).
+
+**The stop on the keypad is software**, like the stop on the screens: it needs the Jetson, the app and the USB link working.
+
+To start the display (it waits for the app) or take it off the screen:
 
 ```bash
 ssh lalitha@192.168.55.1 '~/arm/arm_host/display.sh'
@@ -85,6 +121,7 @@ ssh lalitha@192.168.55.1 'rm ~/.config/autostart/page-turner-display.desktop'
 - **The screen lock:** while the display runs, it keeps the screen from blanking and locking. It can't unlock a screen that is already locked: use a keyboard at the Jetson.
 - **Size:** it is scaled for the 1024 x 768 screen. Change it with `PAGE_TURNER_DISPLAY_SCALE` (default 1.25).
 - **Logs:** `~/arm/display.log`.
+- **The old view-only console** is still at `/console?display`, for a screen with no keypad.
 
 ### Addresses
 

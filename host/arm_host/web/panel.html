@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en" data-client="display">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page turner</title>
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body class="pt view-only">
+<!-- The display on the machine, driven by the number pad. The app keeps the
+     screen's state (keypad_ui.py); this page only draws it. -->
+<div class="panel">
+  <main class="panel-main" id="main">
+    <!-- STATUS -->
+    <section class="pv" data-screen="home">
+      <h1 class="con-head" id="head">Connecting.</h1>
+      <p class="con-sub" id="sub"></p>
+      <div class="panel-home">
+        <div class="panel-nums">
+          <div class="row-end" style="justify-content: space-between; flex-wrap: nowrap;">
+            <div><p class="label">Pages</p><p class="con-num" id="spread">—</p></div>
+            <div style="text-align: right;"><p class="label">Next turn</p><p class="con-num" id="count">—</p></div>
+          </div>
+          <div class="bar" style="margin-top: 12px;"><div id="bar" style="width: 0"></div></div>
+          <div class="steps" id="steps" style="margin-top: 14px;"></div>
+        </div>
+        <img class="panel-cam-small" id="homeCam" alt="Live camera view" hidden>
+      </div>
+    </section>
+
+    <!-- MENU -->
+    <section class="pv" data-screen="menu" hidden>
+      <h1 class="con-head">Menu</h1>
+      <ol class="panel-list" id="menuList"></ol>
+    </section>
+
+    <!-- SETTINGS and DISPLAY: rows of label and value -->
+    <section class="pv" data-screen="setup" hidden>
+      <h1 class="con-head" id="setupHead">Session settings</h1>
+      <p class="con-sub" id="setupSub"></p>
+      <ol class="panel-list panel-fields" id="setupList"></ol>
+    </section>
+    <section class="pv" data-screen="display" hidden>
+      <h1 class="con-head">Display</h1>
+      <ol class="panel-list panel-fields" id="displayList"></ol>
+    </section>
+
+    <!-- CAMERA -->
+    <section class="pv" data-screen="camera" hidden>
+      <h1 class="con-head" id="camHead">Camera</h1>
+      <img class="panel-cam" id="camImg" alt="Live camera view">
+    </section>
+
+    <!-- RECENT TURNS -->
+    <section class="pv" data-screen="turns" hidden>
+      <h1 class="con-head">Recent turns</h1>
+      <p class="con-sub" id="turnsSub"></p>
+      <div id="turnsList" class="panel-turns"></div>
+    </section>
+
+    <!-- ARM -->
+    <section class="pv" data-screen="arm" hidden>
+      <h1 class="con-head" id="armHead">Arm</h1>
+      <p class="con-sub">Set up, home and tune on the main screen.</p>
+      <dl class="panel-kv" id="armKv"></dl>
+    </section>
+
+    <!-- KEY TEST -->
+    <section class="pv" data-screen="keytest" hidden>
+      <h1 class="con-head">Key test</h1>
+      <p class="con-sub">Press any key to see its name and job. BACK (7) leaves. STOP (0) still stops the arm.</p>
+      <div class="panel-keytest">
+        <p class="con-num" id="ktLabel">—</p>
+        <p class="label" id="ktKey"></p>
+      </div>
+    </section>
+
+    <!-- OVERLAYS: they take the whole main area, in this order of priority -->
+    <section class="pv overlay" id="ovStop" hidden>
+      <h1 class="con-head" style="font-size: 56px;">Stopped.</h1>
+      <p class="con-sub" id="stopSub"></p>
+      <p class="panel-big-hint">Hold <b class="keycap">.</b> RELEASE for 2 seconds to release.</p>
+    </section>
+    <section class="pv overlay" id="ovDoubt" hidden>
+      <h1 class="con-head">Check the position.</h1>
+      <p class="con-sub">A hard stop can lose steps. Compare the arm with this readout.</p>
+      <p class="con-num" id="doubtPos" style="font-size: 72px; margin-top: 18px;">—</p>
+      <p class="panel-big-hint">Press <b class="keycap">5</b> OK if it is right. If not, set it on the main screen.</p>
+    </section>
+    <section class="pv overlay" id="ovQuestion" hidden>
+      <h1 class="con-head" id="qTitle"></h1>
+      <p class="con-sub" id="qBody"></p>
+      <ol class="panel-list" id="qList"></ol>
+    </section>
+    <section class="pv overlay" id="ovHelp" hidden>
+      <h1 class="con-head">The keys</h1>
+      <div class="panel-keymap" id="keymap"></div>
+    </section>
+
+    <div class="panel-hold" id="hold" hidden><span id="holdLabel"></span><div class="bar"><div id="holdBar" style="width: 0"></div></div></div>
+    <p class="panel-toast" id="toast" hidden></p>
+  </main>
+
+  <aside class="con-side">
+    <div class="stop indicator" id="stopBlock"><span id="stop1">STOP</span><span id="stop2">key 0</span></div>
+    <dl class="con-state">
+      <dt>Arm</dt><dd id="arm">—</dd>
+      <dt>Camera</dt><dd id="cam">—</dd>
+      <dt>Link</dt><dd id="link">—</dd>
+      <dt>Keypad</dt><dd id="pad">—</dd>
+    </dl>
+  </aside>
+
+  <footer class="panel-hints" id="hints"></footer>
+</div>
+<script src="/web/shared.js"></script>
+<script src="/web/panel.js"></script>
+</body>
+</html>

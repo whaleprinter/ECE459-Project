@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""The number pad and the display on the machine, against the fake Mega and
+fake camera.
+
+  python3 test_keypad.py
+
+Nothing here touches hardware. Python 3.6, standard library.
+"""
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+import arm_host
+import fake_cam
+import keypad
+import keypad_ui
+
+
+def wait(cond, seconds=8.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class Rig(unittest.TestCase):
+    def setUp(self):
+        self.cam = fake_cam.Cam()
+        self.cam.capture_s = 0.05
+        self.camsrv = fake_cam.serve("127.0.0.1", 0, cam=self.cam)
+        threading.Thread(target=self.camsrv.serve_forever, daemon=True).start()
+        self.ui = arm_host.UIState(None, True, "http://127.0.0.1:%d" % self.camsrv.server_address[1])
+        self.ui.log = lambda m: None
+        self.ui.connect()
+        self.ui.sup.settle_s = 0.05
+        # hand mode, whatever turn_params.json next to the app says (and nothing is saved)
+        self.ui.turner.params = dict(self.ui.turner.params, use_in_session=False)
+        self.ui.link.tune({"theta_speed": 300, "theta_start": 300, "r_speed": 300, "r_start": 300})
+        self.ui.link.set_homed(10.0, 4.0)
+        self.assertTrue(wait(lambda: self.ui.link.status.get("homed") == "theta,r"))
+        self.kp = self.ui.keypad
+        self.sup = self.ui.sup
+
+    def tearDown(self):
+        self.kp.alive = False
+        self.sup.alive = False
+        self.ui.link.close()
+        self.camsrv.shutdown()
+
+    def press(self, *keys):
+        for k in keys:
+            self.kp.handle(k, "down")
+            self.kp.handle(k, "up")
+
+    def hold(self, key, seconds):
+        """Hold a key for this long, without waiting: the hold is backdated."""
+        meaning = keypad_ui.KEYS[key]
+        self.kp.handle(key, "down")
+        since, fired = self.kp.held[meaning]
+        self.kp.held[meaning] = (since - seconds, fired)
+        self.kp.tick()
+        self.kp.handle(key, "up")
+
+    def start_session(self, first=216):
+        self.press("KPENTER")                    # opens the settings
+        self.assertEqual(self.kp.screen, "setup")
+        self.kp.draft["first"] = first
+        self.press("KPENTER")                    # starts
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "running" and not self.sup.cycle_busy()))
+
+
+class Stop(Rig):
+    def test_stop_from_every_screen(self):
+        for screen in keypad_ui.SCREENS:
+            self.kp.screen = screen
+            self.press("KP0")
+            self.assertTrue(self.sup.latched, screen)
+            self.sup.release()
+
+    def test_stop_works_in_either_num_lock_state(self):
+        self.press("INSERT")
+        self.assertTrue(self.sup.latched)
+
+    def test_release_needs_a_two_second_hold(self):
+        self.press("KP0")
+        self.press("KPDOT")
+        self.kp.tick()
+        self.assertTrue(self.sup.latched, "a tap must not release")
+        self.hold("KPDOT", 1.5)
+        self.assertTrue(self.sup.latched, "1.5 s must not release")
+        self.hold("KPDOT", 2.1)
+        self.assertFalse(self.sup.latched)
+
+    def test_actions_are_refused_while_stopped(self):
+        self.start_session()
+        self.press("KP0")
+        before = list(self.cam.sheets)
+        self.press("KPPLUS", "KPENTER")
+        time.sleep(0.3)
+        self.assertEqual(self.cam.sheets, before)
+        self.assertIn("RELEASE", self.kp.snapshot()["toast"])
+
+    def test_position_check_after_a_stop_mid_move(self):
+        self.ui.link.move(100, 4, 5)                # slow, so it is still moving at the stop
+        self.assertTrue(wait(lambda: self.ui.link.status.get("state") == "run"))
+        self.press("KP0")
+        self.assertTrue(wait(lambda: self.ui.link.status.get("state") == "idle", 3))
+        self.hold("KPDOT", 2.1)
+        self.assertTrue(self.sup.doubt)
+        self.press("KPPLUS")
+        self.assertTrue(self.sup.doubt, "only OK answers the position check")
+        self.press("KP5")
+        self.assertFalse(self.sup.doubt)
+
+
+class Session(Rig):
+    def test_start_from_the_keypad(self):
+        self.press("KPENTER")
+        self.assertEqual(self.kp.screen, "setup")
+        self.press("KP6", "KP6", "KP4")            # starting page 1 -> 2
+        self.assertEqual(self.kp.draft["first"], 2)
+        self.kp.handle("KP6", "down")              # the press adds 1, then held a while: tens
+        self.kp.arrow_down["right"] = time.time() - 1.5
+        self.kp.handle("KP6", "repeat")
+        self.kp.handle("KP6", "up")
+        self.assertEqual(self.kp.draft["first"], 13)
+        self.press("KPENTER")
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "running"))
+        self.assertEqual(self.sup.s["first"], 13)
+        self.assertEqual(self.kp.screen, "home")
+
+    def test_start_row_and_ok_start_too(self):
+        self.press("KP9", "KP5")                  # menu, Session settings
+        self.assertEqual(self.kp.screen, "setup")
+        rows = self.kp.fields()
+        for _ in range(len(rows) - 1):
+            self.press("KP2")
+        self.assertEqual(rows[self.kp.cursor]["key"], "start")
+        self.press("KP5")
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "running"))
+
+    def test_next_pause_resume_finish(self):
+        self.start_session()
+        self.press("KPPLUS")
+        self.assertTrue(wait(lambda: self.sup.s["left"] == 218 and not self.sup.cycle_busy()))
+        self.press("KPENTER")
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "paused"))
+        self.press("KPENTER")
+        self.assertEqual(self.sup.s["state"], "running")
+        self.press("KPASTERISK")
+        self.kp.tick()
+        self.assertEqual(self.sup.s["state"], "running", "a tap must not finish")
+        self.hold("KPASTERISK", 2.1)
+        self.assertEqual(self.sup.s["state"], "finished")
+
+    def test_hand_sheets_on_resume(self):
+        self.start_session()
+        self.press("KPENTER")                      # pause
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "paused"))
+        self.press("KP9", "KP5")                   # menu, settings
+        rows = self.kp.fields()
+        self.kp.cursor = [r["key"] for r in rows].index("hand")
+        self.press("KP6", "KP6")
+        self.press("KPENTER")                      # resume
+        self.assertTrue(wait(lambda: self.sup.s["left"] == 220 and not self.sup.cycle_busy()))
+        self.assertEqual(self.cam.sheets[-1], 2)
+
+    def test_timer_key(self):
+        self.start_session()
+        self.press("KPMINUS")
+        self.assertFalse(self.sup.s["timer_on"])
+        self.assertIn("off", self.kp.snapshot()["toast"])
+        self.press("KPMINUS")
+        self.assertTrue(self.sup.s["timer_on"])
+
+    def test_answer_a_question(self):
+        self.start_session()
+        self.cam.script[:] = ["no_book"]
+        self.press("KPPLUS")
+        self.assertTrue(wait(lambda: self.sup.s["attention"]))
+        self.press("KPPLUS")                       # anything else is refused while it asks
+        self.assertIn("Answer", self.kp.snapshot()["toast"])
+        self.press("KP2")                          # down to "Hold here"
+        self.assertEqual(self.kp.answer, 1)
+        self.press("KP8", "KP5")                   # back up to "Capture again", OK
+        self.assertTrue(wait(lambda: self.sup.s["left"] == 218 and not self.sup.cycle_busy()))
+        self.assertIsNone(self.sup.s["attention"])
+
+
+class Screens(Rig):
+    def test_menu_and_back(self):
+        self.press("KP9")
+        self.assertEqual(self.kp.screen, "menu")
+        self.press("KP2", "KP5")
+        self.assertEqual(self.kp.screen, keypad_ui.MENU[1][0])
+        self.press("KP7")
+        self.assertEqual(self.kp.screen, "menu")
+        self.press("KP7")
+        self.assertEqual(self.kp.screen, "home")
+
+    def test_arrow_codes_from_num_lock_off(self):
+        self.press("PAGEUP", "DOWN")
+        self.assertEqual((self.kp.screen, self.kp.cursor), ("menu", 1))
+
+    def test_camera_and_turns_toggle(self):
+        self.press("KP1")
+        self.assertEqual(self.kp.screen, "camera")
+        self.press("KP1")
+        self.assertEqual(self.kp.screen, "home")
+        self.press("KP3")
+        self.assertEqual(self.kp.screen, "turns")
+
+    def test_key_test_does_nothing_but_show(self):
+        self.start_session()
+        self.kp.screen = "keytest"
+        self.press("KPPLUS")
+        time.sleep(0.2)
+        self.assertEqual(self.sup.s["left"], 216, "keys must not act in the key test")
+        self.assertEqual(self.kp.snapshot()["keytest"]["label"], "NEXT PAGE")
+        self.press("KP0")
+        self.assertTrue(self.sup.latched, "STOP still stops in the key test")
+
+    def test_unknown_key_says_so(self):
+        self.press("CALC")
+        self.assertIn("CALC", self.kp.snapshot()["toast"])
+
+    def test_display_settings(self):
+        self.kp.screen = "display"
+        self.press("KP6")
+        self.assertEqual(self.kp.theme, "dark")
+        self.press("KP2", "KP5")
+        self.assertTrue(self.kp.camera_home)
+
+    def test_help_opens_and_closes(self):
+        self.press("KPSLASH")
+        self.assertTrue(self.kp.snapshot()["help"])
+        self.press("KP7")
+        self.assertFalse(self.kp.snapshot()["help"])
+        self.assertEqual(self.kp.screen, "home", "the key that closes help does nothing else")
+
+    def test_every_legend_key_has_a_job_but_numlock(self):
+        for key, label, _ in keypad_ui.LEGEND:
+            if key == "NumLock":
+                continue
+            self.assertTrue(label, key)
+
+    def test_hints_change_with_the_state(self):
+        self.assertIn(("Enter", "Start"), self.kp.snapshot()["hints"])
+        self.start_session()
+        self.assertIn(("+", "Next page"), self.kp.snapshot()["hints"])
+        self.press("KP0")
+        self.assertEqual(self.kp.snapshot()["hints"], [(".", "Hold: release the stop")])
+
+
+class Watching(Rig):
+    def test_heartbeat_counts_as_watching(self):
+        self.sup.last_client = 0.0
+        self.kp.handle("", "heartbeat")
+        self.assertGreater(self.sup.last_client, 0.0)
+        self.assertTrue(self.kp.snapshot()["connected"])
+
+    def test_no_heartbeat_means_not_connected(self):
+        self.kp.seen = time.time() - 10
+        self.assertFalse(self.kp.snapshot()["connected"])
+
+
+class Http(Rig):
+    def setUp(self):
+        super().setUp()
+        arm_host.Handler.state = self.ui
+        self.servers = arm_host.make_servers("127.0.0.1", 0, lambda m: None)
+        threading.Thread(target=self.servers[0].serve_forever, daemon=True).start()
+        self.base = "http://127.0.0.1:%d" % self.servers[0].server_address[1]
+
+    def tearDown(self):
+        self.servers[0].shutdown()
+        super().tearDown()
+
+    def call(self, path, body=None, client=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.base + path, data=data, headers={"X-Client": client} if client else {})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, None
+
+    def test_keys_over_http(self):
+        self.assertEqual(self.call("/api/key", {"key": "KP0", "event": "down"}, "keypad")[0], 200)
+        self.assertTrue(self.sup.latched)
+
+    def test_keypad_sends_only_keys(self):
+        self.assertEqual(self.call("/api/stop", {}, "keypad")[0], 403)
+        self.assertEqual(self.call("/api/goto", {"theta": 20, "r": 0}, "keypad")[0], 403)
+
+    def test_only_the_keypad_sends_keys(self):
+        for client in ("main", "console", "display"):
+            self.assertEqual(self.call("/api/key", {"key": "KP0", "event": "down"}, client)[0], 403, client)
+        self.assertFalse(self.sup.latched)
+
+    def test_panel_page_and_state(self):
+        code, _ = self.call("/api/state?client=display")
+        self.assertEqual(code, 200)
+        with urllib.request.urlopen(self.base + "/panel", timeout=5) as r:
+            self.assertIn(b"panel.js", r.read())
+        _, st = self.call("/api/state?client=display")
+        self.assertIn("keypad", st)
+        self.assertEqual(st["keypad"]["screen"], "home")
+
+
+class Reader(unittest.TestCase):
+    """keypad.py: raw Linux input events in, keys out."""
+
+    def test_decode(self):
+        ev = keypad.EVENT
+        buf = (ev.pack(0, 0, 4, 4, 458850) + ev.pack(0, 0, keypad.EV_KEY, 82, 1) + ev.pack(0, 0, 0, 0, 0) +
+               ev.pack(0, 0, keypad.EV_KEY, 82, 2) + ev.pack(0, 0, keypad.EV_KEY, 82, 0) +
+               ev.pack(0, 0, keypad.EV_KEY, 999, 1))
+        self.assertEqual(keypad.decode(buf), [("KP0", "down"), ("KP0", "repeat"), ("KP0", "up"), ("KEY_999", "down")])
+        self.assertEqual(keypad.decode(buf[:10]), [])
+
+    def test_every_mapped_key_has_a_code(self):
+        names = set(keypad.NAMES.values())
+        for key in keypad_ui.KEYS:
+            self.assertIn(key, names, key)
+
+    def test_from_device_to_app(self):
+        """Events written into a pipe come out at an app as keys."""
+        got = []
+
+        class Handler(arm_host.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
+                got.append((self.headers.get("X-Client"), body["key"], body["event"]))
+                self.send_response(200)
+                self.end_headers()
+
+        srv = arm_host.ThreadingServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        fifo = os.path.join(tempfile.mkdtemp(), "event0")
+        os.mkfifo(fifo)
+        args = type("A", (), {"app": "http://127.0.0.1:%d" % srv.server_address[1], "match": "", "device": fifo,
+                              "no_grab": True, "verbose": False})()
+        threading.Thread(target=keypad.run, args=(args, lambda m: None), daemon=True).start()
+        with open(fifo, "wb", buffering=0) as w:
+            ev = keypad.EVENT
+            w.write(ev.pack(0, 0, keypad.EV_KEY, 78, 1) + ev.pack(0, 0, keypad.EV_KEY, 78, 0) +
+                    ev.pack(0, 0, keypad.EV_KEY, 69, 1))          # NumLock is swallowed
+            self.assertTrue(wait(lambda: ("keypad", "KPPLUS", "up") in got, 5))
+        keys = [g for g in got if g[2] != "heartbeat"]
+        self.assertEqual(keys, [("keypad", "KPPLUS", "down"), ("keypad", "KPPLUS", "up")])
+        self.assertIn(("keypad", "", "heartbeat"), got)
+        srv.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

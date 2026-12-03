@@ -1,10 +1,10 @@
 #!/bin/bash
-# Shows the console, view only, full screen on the Jetson's HDMI display.
+# Shows the keypad panel full screen on the Jetson's HDMI display.
 #   ~/arm/arm_host/display.sh          start it (it waits for the app)
 #   ~/arm/arm_host/display.sh stop     take it off the screen
 # It runs Chromium in its own profile, starts it again if it crashes, and keeps
 # the screen from blanking and locking while it is up (as a video player does).
-# The display can't control anything: stop the arm from the main screen.
+# The display itself takes no input: the number pad drives it (keypad.py).
 PROFILE="$HOME/.config/page-turner-display"
 STOPFILE="$PROFILE.stop"
 SCALE="${PAGE_TURNER_DISPLAY_SCALE:-1.25}"   # 1024 x 768 shows as 819 x 614
@@ -40,7 +40,7 @@ esac
 while [ ! -e "$STOPFILE" ]; do
   URL=""
   for host in 127.0.0.1 192.168.55.1; do
-    if answers "http://$host:8000/api/state?client=display"; then URL="http://$host:8000/console?display"; break; fi
+    if answers "http://$host:8000/api/state?client=display"; then URL="http://$host:8000/panel"; break; fi
   done
   if [ -z "$URL" ]; then sleep 3; continue; fi
   echo "$(date) showing $URL"

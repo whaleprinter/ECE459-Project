@@ -1,0 +1,6 @@
+# Lets the page turner's keypad reader (keypad.py) read the USB number pad.
+# Only this keypad (USB 1c4f:0002) becomes readable by the plugdev group, which
+# lalitha is in; other keyboards stay private. Install it once (docs/GUIDE.md):
+#   sudo cp 99-page-turner-keypad.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=input
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="1c4f", ATTRS{idProduct}=="0002", GROUP="plugdev", MODE="0660"

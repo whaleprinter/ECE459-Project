@@ -157,3 +157,45 @@ body.pt { min-height: 100vh; }
 .stop.indicator.latched { color: var(--stop); border: 4px solid var(--stop); font-size: 34px; }
 .pt[data-theme="dark"] .stop.indicator.latched { color: var(--text); border-color: var(--text); }
 .view-only #actions { min-height: 72px; align-items: center; gap: 4px 28px; font-size: 24px; }
+
+/* the panel: the display on the machine, driven by the number pad */
+.panel { width: 100vw; height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) 200px; grid-template-rows: minmax(0, 1fr) auto; gap: 14px 24px; padding: 18px 20px 12px; overflow: hidden; }
+.panel-main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.panel .pv { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.panel .pv[hidden] { display: none; }
+.panel-home { flex: 1 1 auto; display: flex; gap: 20px; align-items: center; min-height: 0; }
+.panel-nums { flex: 1 1 auto; min-width: 0; }
+.panel-cam-small { width: 42%; max-height: 100%; object-fit: contain; filter: sepia(8%); }
+.panel-cam { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; margin-top: 12px; filter: sepia(8%); background: var(--line); }
+.panel-list { margin-top: 16px !important; display: flex; flex-direction: column; gap: 2px; font-size: 26px; line-height: 1.3; }
+.panel-list li { display: flex; justify-content: space-between; gap: 18px; padding: 6px 0 6px 28px; color: var(--muted); border-bottom: 1px solid var(--line); position: relative; }
+.panel-list li.on { color: var(--accent); }
+.panel-list li.on::before { content: "\203A"; position: absolute; left: 6px; color: var(--accent); }
+.panel-list li.action { margin-top: 10px; border-bottom: 0; }
+.panel-list li.action.on .panel-row-label { border-bottom: 1px solid var(--accent); }
+.panel-row-value { color: var(--text); }
+.panel-list li.on .panel-row-value { color: var(--accent); }
+.panel-turns { margin-top: 12px; overflow: hidden; }
+.panel-turns .list-row { font-size: 20px; grid-template-columns: 80px 140px minmax(0, 1fr); }
+.panel-turns .list-row.on { color: var(--accent); }
+.panel-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 24px; font-size: 24px; line-height: 1.35; margin-top: 16px !important; }
+.panel-kv dt { color: var(--muted); }
+.panel-keytest { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; }
+.panel-big-hint { margin-top: auto !important; font-size: 26px; color: var(--text); }
+.panel-hints { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 28px; font-size: 22px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; }
+.panel-hint { display: inline-flex; align-items: center; gap: 8px; }
+.keycap { display: inline-block; min-width: 34px; padding: 0 8px; border: 1px solid var(--muted); color: var(--text); text-align: center; font-weight: 400; line-height: 1.4; }
+.panel-hold { position: absolute; left: 0; right: 0; bottom: 0; background: var(--background); font-size: 22px; color: var(--accent); }
+.panel-hold .bar { margin-top: 4px; height: 8px; }
+.panel-toast { position: absolute; left: 0; right: 0; bottom: 0; background: var(--background); color: var(--accent); font-size: 22px; line-height: 1.35; border-top: 2px solid var(--accent); padding-top: 6px; }
+.panel .con-side { grid-row: 1; grid-column: 2; }
+.panel .stop.indicator { flex: 1 1 auto; font-size: 30px; }
+.panel .stop.indicator span:last-child { font-size: 20px; margin-top: 6px; }
+.panel-keymap { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 6px; flex: 1 1 auto; margin-top: 12px; min-height: 0; }
+.panel-key { border: 1px solid var(--line); padding: 4px 6px; display: flex; flex-direction: column; gap: 0; overflow: hidden; }
+.panel-key .keycap { align-self: flex-start; font-size: 16px; min-width: 26px; padding: 0 5px; }
+.panel-key-label { color: var(--accent); font-size: 17px; line-height: 1.15; margin-top: 2px; }
+.panel-key-what { color: var(--muted); font-size: 13px; line-height: 1.2; }
+.panel-key.wide { grid-column: span 2; }
+.panel-key.tall { grid-row: span 2; }
+.panel-key.unused { opacity: .5; }

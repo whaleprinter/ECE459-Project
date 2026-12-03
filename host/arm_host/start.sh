@@ -44,6 +44,13 @@ else
   wait_for "http://$FIRST:8000/api/state" 20 "app" || status=1
 fi
 
+if pgrep -f "[k]eypad.py" > /dev/null; then
+  echo "keypad reader already running"
+else
+  echo "starting the keypad reader"
+  (cd "$APP" && exec setsid nohup python3 -u keypad.py > "$HOME/arm/keypad.log" 2>&1 < /dev/null) &
+fi
+
 echo
 echo "main screen     http://$FIRST:8000"
 echo "console screen  http://$FIRST:8000/console"

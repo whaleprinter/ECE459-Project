@@ -52,6 +52,7 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from keypad_ui import KeypadUI
 from page_turn import TurnError, TurnRunner
 from supervisor import Busy, CamClient, CamError, Supervisor
 
@@ -1051,6 +1052,7 @@ class UIState:
         self.turner = TurnRunner(lambda: self.link, self.log, TURN_PARAMS)
         self.sup = Supervisor(lambda: self.link, lambda: self.runner, self.cam, self.log,
                               get_turner=lambda: self.turner)
+        self.keypad = KeypadUI(self)        # the number pad and the display on the machine
 
     def log(self, text):
         print(text)
@@ -1119,6 +1121,8 @@ class Handler(BaseHTTPRequestHandler):
             self._static("index.html")
         elif url.path == "/console":
             self._static("console.html")
+        elif url.path == "/panel":
+            self._static("panel.html")
         elif url.path.startswith("/web/"):
             self._static(url.path[5:])
         elif url.path.startswith("/cam/"):
@@ -1136,6 +1140,7 @@ class Handler(BaseHTTPRequestHandler):
                 "config": link.config if link else DEFAULT_CONFIG,
                 "runner": s.runner.snapshot() if s.runner else None,
                 "turn": s.turner.snapshot(),
+                "keypad": s.keypad.snapshot(),
                 "jetson": s.jetson.snapshot(),
                 "ports": ["fake"] if s.fake else find_ports(),
                 "r0": R0_MM, "log": log,
@@ -1154,8 +1159,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"error": "the display screen is view only"})
             if client == "console" and self.path not in CONSOLE_POSTS:
                 return self._send(403, {"error": "not from the console screen"})
+            # The keypad sends keys and nothing else; keypad_ui decides what each one may do
+            if (client == "keypad") != (self.path == "/api/key"):
+                return self._send(403, {"error": "keys come only from the keypad, and the keypad sends only keys"})
             sup = s.sup
-            if self.path == "/api/stop":     # first, and needs no link: the latch holds regardless
+            if self.path == "/api/key":
+                s.keypad.handle(str(body.get("key", "")), str(body.get("event", "down")))
+                self._send(200, {"ok": True})
+            elif self.path == "/api/stop":     # first, and needs no link: the latch holds regardless
                 self._send(200, sup.estop(client))
             elif self.path == "/api/release":
                 self._send(200, sup.release())

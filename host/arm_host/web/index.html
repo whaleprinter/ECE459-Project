@@ -73,10 +73,11 @@
           <h2 class="h-title">This session</h2>
           <div class="row-end" style="margin-bottom: 18px;">
             <label class="field grow" style="flex-basis: 180px;">Name<input id="sName"></label>
-            <label class="field" style="width: 96px;">Starting p.<input type="number" id="sFirst"></label>
+            <label class="field" style="width: 96px;">Starting p.<input type="number" id="sFirst" placeholder="Camera" title="Leave blank: the camera reads the page number"></label>
             <label class="field" style="width: 80px;">Last p.<input type="number" id="sLast"></label>
           </div>
           <p class="note" id="doneText" style="margin-bottom: 8px;"></p>
+          <p class="note" id="savedText" style="margin-bottom: 8px;" hidden></p>
           <div class="bar" style="margin-bottom: 18px;"><div id="doneBar" style="width: 0"></div></div>
           <div id="turns"></div>
         </section>
@@ -353,6 +354,7 @@
             <a class="btn small" id="openFixed" target="_blank" rel="noopener" hidden>Open corrected PDF</a>
             <button class="btn small" id="rebuild">Rebuild corrected PDF</button>
             <button class="btn small" id="searchable">Make searchable PDF</button>
+            <button class="btn small" id="savePdf" title="Copies the PDF (the corrected one if there is one) to the scans folder on the Jetson">Save to scans folder</button>
             <a class="btn small" id="openLog" target="_blank" rel="noopener">Download log</a>
           </div>
           <p class="note" style="margin-top: 8px;">The running PDF is never rewritten. A rebuild writes a new file from the saved pages.</p>

@@ -1058,7 +1058,7 @@ CAM_RESULTS = ("correct", "rebuild", "searchable")
 
 
 class UIState:
-    def __init__(self, port, fake, cam_url, reconnect_period=RECONNECT_PERIOD_S):
+    def __init__(self, port, fake, cam_url, reconnect_period=RECONNECT_PERIOD_S, save_dir=None):
         self.port_arg = port
         self.fake = fake
         self.link = None
@@ -1072,7 +1072,7 @@ class UIState:
         self.cam = CamClient(cam_url)
         self.turner = TurnRunner(lambda: self.link, self.log, TURN_PARAMS)
         self.sup = Supervisor(lambda: self.link, lambda: self.runner, self.cam, self.log,
-                              get_turner=lambda: self.turner)
+                              get_turner=lambda: self.turner, save_dir=save_dir)
         self.keypad = KeypadUI(self)        # the number pad and the display on the machine
 
     def log(self, text):
@@ -1269,6 +1269,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, {"ok": True, "session": False})
             elif self.path == "/api/session/finish":
                 self._send(200, sup.finish())
+            elif self.path == "/api/save_pdf":         # copy a session's PDF to the scans folder
+                out = sup.save_pdf(str(body.get("session") or ""))
+                self._send(200 if out.get("path") else 409, out if out.get("path") else {"error": out["error"]})
             elif self.path == "/api/session/settings":
                 self._send(200, sup.settings(body))
             elif self.path == "/api/session/answer":
@@ -1404,8 +1407,8 @@ def make_servers(hosts, http_port, log=print):
     return servers
 
 
-def cmd_ui(port, fake, host, http_port, cam_url):
-    state = UIState(port, fake, cam_url)
+def cmd_ui(port, fake, host, http_port, cam_url, save_dir=None):
+    state = UIState(port, fake, cam_url, save_dir=save_dir)
     Handler.state = state
     try:
         state.connect()
@@ -1448,10 +1451,11 @@ def main():
     ui.add_argument("--http-port", type=int, default=8000)
     ui.add_argument("--cam", default="http://127.0.0.1:8001,http://192.168.55.1:8001",
                     help="where bookcam.py serve answers; several, comma separated, are tried in order")
+    ui.add_argument("--save-dir", help="where finished sessions' PDFs are saved (default ~/Documents/Scans)")
     args = parser.parse_args()
 
     if args.mode == "ui":
-        cmd_ui(args.port, args.fake, args.host, args.http_port, args.cam)
+        cmd_ui(args.port, args.fake, args.host, args.http_port, args.cam, args.save_dir)
         return
     if args.mode not in ("shell", "run", "status"):
         parser.print_help()

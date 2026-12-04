@@ -64,13 +64,14 @@ KEYS = {
 DIGITS = {"KP0": "0", "INSERT": "0", "KP1": "1", "END": "1", "KP2": "2", "DOWN": "2", "KP3": "3",
           "PAGEDOWN": "3", "KP4": "4", "LEFT": "4", "KP5": "5", "KP6": "6", "RIGHT": "6", "KP7": "7",
           "HOME": "7", "KP8": "8", "UP": "8", "KP9": "9", "PAGEUP": "9"}
-# Session settings that take a typed number: (lowest, highest, minus sign allowed)
-SETUP_NUMBERS = {"first": (1, 9999, False), "last": (0, 9999, False), "interval": (5, 600, False),
+# Session settings that take a typed number: (lowest, highest, minus sign allowed).
+# Starting page 0: the camera reads it.
+SETUP_NUMBERS = {"first": (0, 9999, False), "last": (0, 9999, False), "interval": (5, 600, False),
                  "sheets": (1, 5, False), "hand": (-20, 20, True)}
 
 # The key map, in keypad order: (key, label, what it does)
 LEGEND = [
-    ("NumLock", "", "not used"), ("/", "HELP", "this key map"), ("*", "FINISH", "hold 2 s: finish the session"),
+    ("NumLock", "", "not used"), ("/", "HELP", "this key map"), ("*", "FINISH", "hold 2 s: finish and save the PDF"),
     ("-", "TIMER", "timer on or off"),
     ("7", "BACK", "back"), ("8", "UP", "up"), ("9", "MENU", "the menu"), ("+", "NEXT PAGE", "turn the page now"),
     ("4", "LEFT", "less"), ("5", "OK", "select, confirm"), ("6", "RIGHT", "more"),
@@ -105,9 +106,10 @@ class KeypadUI:
         self.seen = 0.0                   # last key or heartbeat from the keypad
         self.theme = "light"
         self.camera_home = False
-        self.draft = {"first": 1, "last": 0, "interval": 45, "sheets": 1, "timer_on": True, "hand": 0}
+        self.draft = {"first": 0, "last": 0, "interval": 45, "sheets": 1, "timer_on": True, "hand": 0}
         self.confirm = None               # (machine row, time) waiting for its second OK
         self.entry = None                 # number mode: what is being typed, see _start_entry
+        self.last_result = None            # what the last _try returned
         self.job = None                   # the machine action running now, a thread
         self.job_label = ""
         self.alive = True
@@ -132,7 +134,8 @@ class KeypadUI:
     def _try(self, fn, *args):
         """Run an action; a refusal shows on the screen instead of failing."""
         try:
-            fn(*args)
+            out = fn(*args)
+            self.last_result = out
             return True
         except Exception as e:   # a refusal or a failure: say it, never take the keypad down
             self.toast(_sentence(str(e) or type(e).__name__))
@@ -331,7 +334,8 @@ class KeypadUI:
         if ok:
             self.toast("%s: %s%s." % (e["label"], _num(v), (" " + e["unit"]) if e["unit"] else ""))
             # the next Enter starts or resumes the session
-            nxt = {"first": ("start", "Starting page %s. Press Enter to start the session."),
+            nxt = {"first": ("start", "Starting page %s. Press Enter to start the session." if v
+                             else "The camera will read the starting page%.0s. Press Enter to start."),
                    "hand": ("resume", "%s sheets turned by hand. Press Enter to resume.")}.get(key)
             keys = [r["key"] for r in self.fields()] if e["screen"] == "setup" else []
             if nxt and nxt[0] in keys:
@@ -349,14 +353,16 @@ class KeypadUI:
                 self._go("home")
         elif self.screen != "setup":
             self._go("setup")
-            self.toast("Set the starting page, then press START again.")
+            self.toast("Set the starting page (0: the camera reads it), then press START again.")
         else:
             self._start()
 
     def _start(self):
         d = self.draft
-        body = {"first": d["first"], "last": d["last"] or None, "interval": d["interval"], "sheets": d["sheets"]}
+        body = {"first": d["first"] or None, "last": d["last"] or None, "interval": d["interval"], "sheets": d["sheets"]}
         if self._try(self._sup().start, body):
+            if not d["first"]:
+                self.toast("Reading the page number. The session starts when it is sure.")
             if not d["timer_on"]:
                 self._try(self._sup().settings, {"timer_on": False})
             self._go("home")
@@ -687,7 +693,7 @@ class KeypadUI:
         src = s if live else d
         rows = []
         if not live:
-            rows += [{"key": "first", "label": "Starting page", "text": str(d["first"])},
+            rows += [{"key": "first", "label": "Starting page", "text": str(d["first"]) if d["first"] else "Read by the camera"},
                      {"key": "last", "label": "Last page", "text": str(d["last"]) if d["last"] else "Not set"}]
         rows += [{"key": "interval", "label": "Seconds a page", "text": "%d s" % src["interval"]},
                  {"key": "sheets", "label": "Sheets each turn", "text": str(src["sheets"])},
@@ -705,7 +711,7 @@ class KeypadUI:
         live = self._state() in ("running", "pausing", "paused")
         if key in ("first", "last"):
             step = 10 if held >= FAST_AFTER_S else 1
-            d[key] = max(0 if key == "last" else 1, min(9999, d[key] + sign * step))
+            d[key] = max(0, min(9999, d[key] + sign * step))
         elif key == "interval":
             cur = (self._session() if live else d)["interval"]
             new = max(5, min(600, cur + sign * 5))
@@ -754,7 +760,17 @@ class KeypadUI:
                         self.toast("Stopped. Release the stop first.")
                     elif self._try(sup.finish):
                         self._go("home")
-                        self.toast("Session finished. The scan is under Results.")
+                        out = self.last_result or {}
+                        self.toast("Session finished. Saved to %s." % out["saved"] if out.get("saved")
+                                   else "Session finished, not saved: %s. The scan is under Results."
+                                   % (out.get("save_error") or "no PDF"))
+            # "Type the page" was chosen: open the starting page for typing
+            if sup.take_want_first():
+                self._go("setup")
+                keys = [r["key"] for r in self.fields()]
+                if "first" in keys:
+                    self.cursor = keys.index("first")
+                    self._start_entry()
             if self.entry and self._moving_now():
                 self._cancel_entry("Number entry stopped: the arm is moving. 0 is STOP again.")
             # a question that went away resets its cursor

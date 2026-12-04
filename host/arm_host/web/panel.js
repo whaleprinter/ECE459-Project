@@ -45,7 +45,7 @@ function renderSetup(s, kp) {
   $("setupHead").textContent = live ? "Session settings" : "A new session";
   $("setupSub").textContent = s.state === "paused" ? "Paused. Say how many sheets you turned by hand, then resume."
     : live ? "Changes apply to the running session at once."
-    : "Open the book first. On a number, press Enter to type it, then Enter again to save.";
+    : "Open the book first. On a number, press Enter to type it, then Enter again to save. Starting page 0: the camera reads it.";
   listRows($("setupList"), kp.fields, kp.cursor);
 }
 

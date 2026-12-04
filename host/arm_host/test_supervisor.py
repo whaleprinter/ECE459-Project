@@ -265,12 +265,13 @@ class Session(Rig):
         self.assertEqual(self.snap()["session"]["attention"]["kind"], "mega_reset")
         old.close()
 
-    def test_start_needs_a_starting_page_and_a_homed_arm(self):
-        with self.assertRaises(ValueError):
-            self.sup.start({})
+    def test_start_needs_a_homed_arm_even_to_read_the_page(self):
         self.link.status = dict(self.link.status, homed="none")
         with self.assertRaises(Busy):
             self.sup.start({"first": 2})
+        with self.assertRaises(Busy):       # checked before the camera reads the starting page
+            self.sup.start({})
+        self.assertEqual(self.sup.s["state"], "idle")
 
 
 class ByHand(Rig):

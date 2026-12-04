@@ -25,6 +25,11 @@ class Cam:
 
     def __init__(self):
         self.name, self.left, self.turn, self.sheets = None, None, 0, []
+        # what a cold "read" answers: a sure reading of pages 100 and 101
+        self.read_reply = {"result": "pages 100 / 101 (read / read)", "guesses": [{"left": 100, "score": 0.9}],
+                           "reading": {"left": 100, "right": 101, "left_src": "read", "right_src": "read"}}
+        self.reads = []                    # the bodies of the reads asked for
+        self.pdf = b"%PDF-1.4 fake session\n%%EOF\n"
 
     def turn_once(self, sheets):
         time.sleep(self.capture_s)
@@ -79,6 +84,8 @@ def make_handler(cam, image, sessions=None):
                 name, sub = unquote(path[6:]).split("/", 1)
                 with open(results.file_path(sessions, name, sub), "rb") as f:
                     return self._send(200, f.read(), "application/pdf" if sub.endswith(".pdf") else "image/jpeg")
+            if path.startswith("/file/") and path.endswith("/session.pdf") and cam.pdf:
+                return self._send(200, cam.pdf, "application/pdf")
             if path == "/api/sessions":
                 return self._send(200, [{"name": "fake", "pages": 0, "captures": 0, "modified": 0}])
             if path.startswith("/api/session/"):
@@ -99,6 +106,9 @@ def make_handler(cam, image, sessions=None):
                 return self._send(200, cam.turn_once(int(body.get("sheets", 1))))
             if action == "session_finish":
                 return self._send(200, {"name": cam.name})
+            if action == "read":
+                cam.reads.append(body)
+                return self._send(200, cam.read_reply)
             self._send(200, {"ok": True, "result": "fake camera", "reading": {}})
     return H
 

@@ -53,8 +53,9 @@ function words(st) {
   if (f.doubt) return ["Check the position.", "A hard stop can lose steps. Compare the arm with its readout, and set it by hand if it is off."];
   if (s.attention) return [s.attention.title, s.attention.body];
   if (f.link === "lost" && !hand) return ["Lost contact with the arm.", "The stop cannot reach it. Up to 31 queued moves may still run, so keep clear."];
-  if (s.state === "idle") return ["Ready for a session.", "Open the book to the first page, set its number and press Start."];
-  if (s.state === "finished") return ["Session finished.", "The scan is under Results."];
+  if (s.state === "starting") return ["Reading the page number to start from.", "Hold the book still. This takes 5 to 15 seconds."];
+  if (s.state === "idle") return ["Ready for a session.", "Open the book, set the starting page (or leave it to the camera) and press Start."];
+  if (s.state === "finished") return ["Session finished.", s.saved ? "Saved to " + s.saved + "." : "The scan is under Results."];
   if (s.state === "paused") return [`Paused on pages ${l} and ${r}.`, "If you turn pages by hand, say how many sheets when you resume."];
   if (s.state === "pausing") return [`Pausing after this ${s.phase === "turning" ? "turn." : "capture."}`, "What is in progress finishes first."];
   if (s.phase === "turning") return [`Turning to page ${l + 2 * s.sheets}.`, "Keep hands clear of the book."];

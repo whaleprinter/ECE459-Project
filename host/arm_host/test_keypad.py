@@ -49,6 +49,7 @@ class Rig(unittest.TestCase):
         self.assertTrue(wait(lambda: self.ui.link.status.get("homed") == "theta,r"))
         self.kp = self.ui.keypad
         self.sup = self.ui.sup
+        self.sup.save_dir = tempfile.mkdtemp()     # saved PDFs go to a scratch folder
 
     def tearDown(self):
         self.kp.alive = False
@@ -127,6 +128,7 @@ class Stop(Rig):
 
 class Session(Rig):
     def test_start_from_the_keypad(self):
+        self.kp.draft["first"] = 1
         self.press("KPENTER")
         self.assertEqual(self.kp.screen, "setup")
         self.press("KP6", "KP6", "KP4")            # starting page 1 -> 2
@@ -616,6 +618,16 @@ class Http(Rig):
         except urllib.error.HTTPError as e:
             return e.code, None
 
+    def test_save_pdf_endpoint(self):
+        self.start_session()
+        self.sup.finish()
+        code, out = self.call("/api/save_pdf", {"session": "fake"}, "main")
+        self.assertEqual(code, 200)
+        self.assertEqual(out["path"], os.path.join(self.sup.save_dir, "fake-2.pdf"))
+        self.assertEqual(self.call("/api/save_pdf", {"session": "fake"}, "console")[0], 403)
+        self.cam.pdf = None
+        self.assertEqual(self.call("/api/save_pdf", {"session": "fake"}, "main")[0], 409)
+
     def test_turn_page_with_no_session(self):
         from test_supervisor import FAST_TURN
         self.ui.turner.params = dict(self.ui.turner.params, **FAST_TURN)
@@ -707,6 +719,105 @@ class Reader(unittest.TestCase):
         self.assertEqual(keys, [("keypad", "KPPLUS", "down"), ("keypad", "KPPLUS", "up")])
         self.assertIn(("keypad", "", "heartbeat"), got)
         srv.shutdown()
+
+
+class CameraStart(Rig):
+    """Starting page 0: the camera reads it. Finish saves the PDF to the scans folder."""
+    def start_by_camera(self):
+        self.assertEqual(self.kp.draft["first"], 0)
+        self.assertEqual(self.kp.fields()[0]["text"], "Read by the camera")
+        self.press("KPENTER")                                     # the settings
+        self.kp.cursor = [r["key"] for r in self.kp.fields()].index("start")
+        self.press("KPENTER")
+
+    def test_a_sure_reading_starts_there(self):
+        self.start_by_camera()
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "running"))
+        self.assertEqual(self.sup.s["first"], 100)
+        self.assertEqual(self.sup.s["left"], 100)
+        self.assertTrue(self.cam.reads[0].get("cold"))
+
+    def unsure(self, guesses=(352, 362), result="not sure"):
+        self.cam.read_reply = {"result": result, "guesses": [{"left": g} for g in guesses],
+                               "reading": {"left": None, "left_src": None, "right_src": None}}
+
+    def test_unsure_asks_with_the_guesses(self):
+        self.unsure()
+        self.start_by_camera()
+        self.assertTrue(wait(lambda: self.sup.s.get("attention")))
+        att = self.sup.s["attention"]
+        self.assertEqual(att["kind"], "first_page")
+        self.assertEqual([a["id"] for a in att["actions"]], ["first:352", "first:362", "type", "again", "cancel"])
+        self.assertEqual(self.sup.s["state"], "idle")
+        self.press("KP5")                                         # OK on the first guess
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "running"))
+        self.assertEqual(self.sup.s["first"], 352)
+
+    def test_a_reading_of_one_side_only_is_not_sure(self):
+        self.cam.read_reply = {"result": "x", "guesses": [{"left": 40}],
+                               "reading": {"left": 40, "right": 41, "left_src": "read", "right_src": "inferred"}}
+        self.start_by_camera()
+        self.assertTrue(wait(lambda: self.sup.s.get("attention")))
+        self.assertEqual(self.sup.s["attention"]["actions"][0]["id"], "first:40")
+
+    def test_type_the_page_opens_number_entry(self):
+        self.unsure()
+        self.start_by_camera()
+        self.assertTrue(wait(lambda: self.sup.s.get("attention")))
+        self.press("KP2", "KP2", "KP5")                           # down to Type the page, OK
+        self.kp.tick()
+        self.assertEqual(self.kp.screen, "setup")
+        self.assertEqual(self.kp.entry and self.kp.entry["key"], "first")
+        self.press("KP2", "KP1", "KP6", "KPENTER", "KPENTER")     # 216, save, start
+        self.assertTrue(wait(lambda: self.sup.s["state"] == "running"))
+        self.assertEqual(self.sup.s["first"], 216)
+
+    def test_no_book_and_cancel(self):
+        self.unsure(guesses=(), result="no book: too dark")
+        self.start_by_camera()
+        self.assertTrue(wait(lambda: self.sup.s.get("attention")))
+        self.assertIn("cannot see the book", self.sup.s["attention"]["body"])
+        self.sup.answer("cancel")
+        self.assertIsNone(self.sup.s["attention"])
+        self.assertEqual(self.sup.s["state"], "idle")
+
+    def test_nothing_else_starts_while_reading(self):
+        self.unsure()
+        gate = threading.Event()
+        real = self.sup.cam.post
+        def slow(action, body=None, timeout=None):
+            if action == "read":
+                gate.wait(5)
+            return real(action, body, timeout or 5)
+        self.sup.cam.post = slow
+        self.sup.start({"first": None})
+        self.assertEqual(self.sup.s["state"], "starting")
+        with self.assertRaises(Exception):
+            self.sup.start({"first": None})
+        with self.assertRaises(Exception):
+            self.sup.gate()
+        gate.set()
+        self.assertTrue(wait(lambda: self.sup.s.get("attention")))
+
+    def test_finish_saves_the_pdf_and_never_overwrites(self):
+        self.start_session()
+        self.hold("KPASTERISK", 2.1)
+        self.assertEqual(self.sup.s["state"], "finished")
+        path = os.path.join(self.sup.save_dir, "fake.pdf")
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), self.cam.pdf)
+        self.assertEqual(self.sup.s["saved"], path)
+        self.assertIn(path, self.kp.toast_text)
+        again = self.sup.save_pdf("fake")
+        self.assertEqual(again["path"], os.path.join(self.sup.save_dir, "fake-2.pdf"))
+
+    def test_finish_without_a_pdf_still_finishes(self):
+        self.cam.pdf = None
+        self.start_session()
+        self.hold("KPASTERISK", 2.1)
+        self.assertEqual(self.sup.s["state"], "finished")
+        self.assertIn("not saved", self.kp.toast_text)
+        self.assertEqual(os.listdir(self.sup.save_dir), [])
 
 
 if __name__ == "__main__":

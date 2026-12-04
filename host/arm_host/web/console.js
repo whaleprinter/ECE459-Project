@@ -1,10 +1,11 @@
 "use strict";
 // The console screen: named actions only. The server refuses anything else from it.
-let st = null, shown = "", lost = false, confirmUntil = 0, firstPage = 1;
+let st = null, shown = "", lost = false, confirmUntil = 0, firstPage = 0;
 // The display on the machine has no touch or mouse: it shows, it never controls.
 const VIEW_ONLY = CLIENT === "display";
 if (VIEW_ONLY) document.body.classList.add("view-only");
-const stepPage = d => () => { firstPage = Math.max(1, firstPage + d); render(true); };
+// Starting page 0: the camera reads it.
+const stepPage = d => () => { firstPage = Math.max(0, firstPage + d); render(true); };
 
 function act(fn) { fn().catch(e => { $("sub").textContent = e.message; }).then(poll); }
 const post = (path, body) => () => act(() => api(path, body || {}));
@@ -29,7 +30,7 @@ function actions() {
     add("Finish", post("/api/session/finish"), false, s.busy);
   } else {
     add("−10", stepPage(-10)); add("−1", stepPage(-1)); add("+1", stepPage(1)); add("+10", stepPage(10));
-    add("Start", post("/api/session/start", { first: firstPage }), true, f.doubt);
+    add("Start", post("/api/session/start", { first: firstPage || null }), true, f.doubt || s.state === "starting");
   }
   return a;
 }
@@ -51,7 +52,7 @@ function render(force) {
   $("numbers").hidden = !numbers;
   $("gap").hidden = numbers;
   $("pagesLabel").textContent = ready ? "Starting page" : "Pages";
-  $("spread").textContent = ready ? firstPage : spreadText(s);
+  $("spread").textContent = ready ? (firstPage || "Camera") : spreadText(s);
   $("count").textContent = countText(s);
   $("bar").style.width = countPct(s) + "%";
 

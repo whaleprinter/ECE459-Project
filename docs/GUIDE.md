@@ -94,7 +94,7 @@ The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/pane
 
 The bar along the bottom of the screen always shows the keys that do something right now. Num Lock is ignored: both kinds of code a keypad can send work.
 
-**Typing a number.** On any number setting (starting page, last page, seconds a page, sheets, sheets turned by hand, and the page-turn settings), press Enter (or OK). The keypad becomes a plain number pad: the digit keys type, `.` adds a decimal point, `−` a minus sign where one is allowed, `/` deletes the last digit and `*` cancels. Enter again saves it and the keys go back to their usual jobs. A value out of range is refused and you type it again. After the starting page, the cursor moves to Start the session, so starting is Enter, Enter, the page, Enter, Enter.
+**Typing a number.** On any number setting (starting page, last page, seconds a page, sheets, sheets turned by hand, and the page-turn settings), press Enter (or OK). The keypad becomes a plain number pad: the digit keys type, `.` adds a decimal point, `−` a minus sign where one is allowed, `/` deletes the last digit and `*` cancels. Enter again saves it and the keys go back to their usual jobs. A value out of range is refused and you type it again. After the starting page, the cursor moves to Start the session, so starting is Enter, Enter, the page, Enter, Enter. Type 0 to let the camera read the starting page. Holding FINISH shows where the PDF was saved.
 
 **While typing, 0 is a digit, not STOP.** So typing is refused while anything moves, and it ends by itself the moment the arm starts moving (a timed turn, say), making 0 STOP again. The STOP block on the screen says when 0 is a digit.
 
@@ -278,6 +278,8 @@ The first session on a new setup also spends about 25 s building the digit reade
 On the **Run** view, or from the console.
 
 1. Open the book. Type the **Name**, **Starting p.** and, if you know it, **Last p.** The starting page anchors the whole count: with numbers this small, a wrong start is rarely corrected on its own. On the console, set it with the −10 to +10 buttons.
+
+   **Or let the camera read it.** Leave **Starting p.** blank (0 on the keypad and the console, shown as "Read by the camera"). Start then reads the page number first, in 5 to 15 s; hold the book still. The session starts on its own only when the camera read both page numbers. Otherwise it asks: **Start at page N** for its best guesses (the first is the one it read, if any), **Type the page**, **Read it again** or **Cancel**. Don't start this within about 10 s of restarting the camera, while it settles.
 2. Set **Seconds a page** and **Sheets** (per turn). Untick **Timer on** to turn only with **Next page**.
 3. Press **Start**. The first capture records the starting spread.
 
@@ -289,7 +291,13 @@ Each cycle is turn, settle, capture, read, then wait. The timer starts once the 
 
 **Pause** takes effect after the current turn and capture, because the Mega cannot pause a move. If you turn pages by hand while paused, type how many into **Sheets turned by hand** before **Resume**, so the count stays right.
 
-**Finish** ends the session. A session does not survive restarting the app, but everything scanned stays under Results.
+**Finish** ends the session and saves its PDF to the scans folder on the Jetson, `~/Documents/Scans/<session name>.pdf`. Every spread was appended to the session's working PDF as it was captured, so the session can run as long as you like. If the session has a corrected PDF (Results, **Rebuild corrected PDF**), that one is saved instead. A name already in the folder gets `-2`, `-3` and so on: nothing is overwritten. The saved path shows on the Run view and on the display. To save again later, for example after a rebuild, open the session under Results and press **Save to scans folder**. Start the app with `--save-dir` to use another folder. To copy the scans to the Mac:
+
+```bash
+scp -r lalitha@192.168.55.1:Documents/Scans ~/Desktop/
+```
+
+A session does not survive restarting the app, but everything scanned stays under Results.
 
 **If no screen is watching** for 6 s, the session pauses. If the arm is mid-turn, it stops.
 

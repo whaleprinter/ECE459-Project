@@ -406,7 +406,11 @@ $("sessPause").onclick = () => act(() => api("/api/session/pause", {}));
 $("sessNext").onclick = () => act(() => api("/api/session/next", {}));
 $("turnPage").onclick = () => act(() => api("/api/turn_page", {}));
 $("turnsArm").onchange = e => act(() => api("/api/turn/params", { params: { use_in_session: e.target.checked } }));
-$("sessFinish").onclick = () => act(() => api("/api/session/finish", {}));
+$("sessFinish").onclick = () => act(async () => {
+  const j = await api("/api/session/finish", {});
+  notice(j.saved ? "Saved to " + j.saved : "Finished, but not saved: " + (j.save_error || "no PDF"));
+});
+$("savePdf").onclick = () => act(async () => { const j = await api("/api/save_pdf", { session: res.name }); notice("Saved to " + j.path); });
 const saveSettings = () => act(() => api("/api/session/settings", { interval: $("interval").value, sheets: $("sheets").value, timer_on: $("timerOn").checked }));
 $("interval").onchange = $("sheets").onchange = $("timerOn").onchange = saveSettings;
 
@@ -528,7 +532,8 @@ function renderRun(s, f, st, connected) {
   const paused = s.state === "paused";
   $("sessStart").hidden = active;
   $("sessStart").textContent = paused ? "Resume" : "Start";
-  $("sessStart").disabled = f.latched || f.doubt || s.busy;
+  $("sessStart").disabled = f.latched || f.doubt || s.busy || s.state === "starting";
+  if (s.state === "starting") $("sessStart").textContent = "Reading";
   $("sessPause").hidden = !active; $("sessPause").textContent = s.state === "pausing" ? "Pausing" : "Pause"; $("sessPause").disabled = s.state === "pausing";
   $("sessNext").disabled = !canNext(state);
   $("sessNext").title = s.mode === "hand" ? "Turn the page by hand first: this captures it" : "Turns the page with the arm, then captures it";
@@ -543,6 +548,8 @@ function renderRun(s, f, st, connected) {
   const span = s.last > s.first ? Math.min(100, Math.max(0, (s.left - s.first) / (s.last - s.first) * 100)) : 0;
   $("doneText").textContent = s.left === null ? "No session yet." : `Page ${s.left}` + (s.last ? ` of ${s.first} to ${s.last}` : "") + `, turn ${Math.max(0, s.turn)}`;
   $("doneBar").style.width = span + "%";
+  $("savedText").hidden = !s.saved;
+  if (s.saved) $("savedText").textContent = "Saved to " + s.saved + ". Open it from Results, or copy it off the Jetson.";
   const tk = JSON.stringify(s.turns);
   if (tk !== shownTurns) {
     shownTurns = tk;

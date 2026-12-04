@@ -18,11 +18,13 @@ session turns" is ticked there, the session runs by hand: Next page means
 "I turned it, capture now".
 """
 import json
+import os
 import socket
 import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 CLAIM_S = 0.4          # covers the gap before the Mega's status says it is moving
 STATUS_STALE_S = 1.5
@@ -128,6 +130,13 @@ def attention(kind, rec=None):
     if kind == "mega_reset":
         return _att(kind, "The Mega restarted.", "It no longer knows where the arm is. Set it up again under Arm.",
                     [hold])
+    if kind == "first_page":
+        guesses = (rec or {}).get("guesses") or []
+        body = ("The camera is not sure. It may be one of these, or type it." if guesses
+                else (rec or {}).get("why") or "The camera could not read a page number. Type it.")
+        return _att(kind, "Which page is the book open at?", body,
+                    [("first:%d" % g, "Start at page %d" % g) for g in guesses]
+                    + [("type", "Type the page"), ("again", "Read it again"), ("cancel", "Cancel")])
     return _att(kind, "The session needs you.", "", [hold])
 
 
@@ -137,8 +146,11 @@ def _att(kind, title, body, actions):
 
 class Supervisor:
     def __init__(self, get_link, get_runner, cam, log=print, get_turner=None,
-                 settle_s=SETTLE_S, client_timeout_s=CLIENT_TIMEOUT_S):
+                 settle_s=SETTLE_S, client_timeout_s=CLIENT_TIMEOUT_S, save_dir=None):
         self.get_link, self.get_runner, self.cam, self.log = get_link, get_runner, cam, log
+        # where a finished session's PDF is saved, named after the session
+        self.save_dir = save_dir or os.path.join(os.path.expanduser("~"), "Documents", "Scans")
+        self.pending_start = None         # the settings of a start waiting for its first page
         self.get_turner = get_turner or (lambda: None)
         self.settle_s, self.client_timeout_s = settle_s, client_timeout_s
         self.lock = threading.RLock()     # never held across serial or camera calls
@@ -202,6 +214,7 @@ class Supervisor:
         s["count"] = None if d is None else max(0, int(round(d - time.time())))
         s["mode"] = self.mode()
         s["busy"] = self.cycle_busy()
+        s["save_dir"] = self.save_dir
         for k in ("retry_sheets", "unsure"):
             s.pop(k)
         return {"session": s, "safety": {
@@ -216,6 +229,8 @@ class Supervisor:
                 raise Busy("the emergency stop is on: release it first")
             if self.session_active() or self.cycle_busy():
                 raise Busy("the session owns the arm: pause it first")
+            if self.s["state"] == "starting":
+                raise Busy("reading the page number to start from")
             runner = self.get_runner()
             if runner and runner.running:
                 raise Busy("a path is running")
@@ -315,12 +330,14 @@ class Supervisor:
             raise Busy("a path is running")
         if self.turning():
             raise Busy("a page turn is running")
-        first = body.get("first")
-        if not first:
-            raise ValueError("Type the starting page: it anchors the count")
+        if self.s["state"] == "starting":
+            raise Busy("reading the page number to start from")
         if self.mode() == "arm":
             self._need_arm()
             self.get_turner().check()      # bad settings fail here, not at the first turn
+        first = body.get("first")
+        if not first:
+            return self._start_from_camera(body)   # no page typed: the camera's best judgement
         interval, sheets = body.get("interval") or self.s["interval"], body.get("sheets") or self.s["sheets"]
         info = self.cam.post("session_start", {"name": body.get("name") or None, "first": int(first),
                                                "last": int(body["last"]) if body.get("last") else None})
@@ -390,7 +407,110 @@ class Supervisor:
         with self.lock:
             self.s.update(state="finished", deadline=None, attention=None, phase="waiting")
         self.log("session %s finished" % self.s["name"])
+        saved = self.save_pdf(self.s["name"])
+        return {"ok": True, "saved": saved.get("path"), "save_error": saved.get("error")}
+
+    # ----- starting from the camera's reading -----
+    def _start_from_camera(self, body):
+        """No starting page: read it from the camera first (up to a minute). A sure
+        reading (both numbers read) starts the session; otherwise ask, with the
+        camera's guesses as choices."""
+        with self.lock:
+            if self.s["state"] == "starting":
+                raise Busy("already reading the page number")
+            self.pending_start = dict(body)
+            keep = {k: self.s[k] for k in ("interval", "sheets", "timer_on")}
+            self.s = self._blank()
+            self.s.update(keep, state="starting", phase="reading")
+        threading.Thread(target=self._read_first, daemon=True).start()
+        self.log("no starting page: reading it from the camera")
+        return {"ok": True, "reading": True}
+
+    def _read_first(self):
+        try:
+            self._read_first_inner()
+        except Exception as e:      # never leave the screens stuck on "starting"
+            self._ask_first({"why": "Reading the page number failed: %s." % e})
+
+    def _read_first_inner(self):
+        try:
+            res = self.cam.post("read", {"cold": True}, timeout=CAPTURE_TIMEOUT_S)
+        except CamError as e:
+            return self._ask_first({"why": "The camera did not answer: %s." % e})
+        r = res.get("reading") or {}
+        if r.get("left") is not None and (r.get("left_src"), r.get("right_src")) == ("read", "read"):
+            self.log("the camera read pages %s and %s: starting there" % (r["left"], r.get("right")))
+            with self.lock:
+                self.s.update(state="idle", phase="waiting")
+            try:
+                self.start(dict(self.pending_start or {}, first=int(r["left"])))
+            except Exception as e:
+                self._ask_first({"why": "Could not start at page %s: %s." % (r["left"], e)})
+            return
+        guesses = []
+        for g in res.get("guesses") or []:
+            left = g.get("left") if isinstance(g, dict) else g
+            if isinstance(left, int) and left > 0 and left not in guesses:
+                guesses.append(left)
+        why = None if guesses else ("The camera cannot see the book." if str(res.get("result", "")).startswith("no book")
+                                    else None)
+        self._ask_first({"guesses": guesses[:3], "why": why})
+
+    def _ask_first(self, rec):
+        with self.lock:
+            self.s.update(state="idle", phase="waiting", attention=attention("first_page", rec))
+        self.log("asking for the starting page")
+
+    def take_want_first(self):
+        """True once after "Type the page" was chosen: a screen opens the entry."""
+        with self.lock:
+            return bool(self.s.pop("want_first", False))
+
+    def _answer_first(self, action):
+        with self.lock:
+            self.s["attention"] = None
+        pending = self.pending_start or {}
+        if action.startswith("first:"):
+            return self.start(dict(pending, first=int(action.split(":", 1)[1])))
+        if action == "again":
+            return self._start_from_camera(pending)
+        if action == "type":
+            with self.lock:
+                self.s["want_first"] = True        # the screens open the starting page for typing
         return {"ok": True}
+
+    # ----- saving the PDF -----
+    def save_pdf(self, name):
+        """Copies a session's PDF (the corrected one if there is one) to save_dir as
+        <name>.pdf, never over an earlier file. {"path": ...} or {"error": ...}."""
+        if not name:
+            return {"error": "no session"}
+        data = None
+        for fn in ("session_corrected.pdf", "session.pdf"):
+            try:
+                code, _, body = self.cam.request("/file/%s/%s" % (quote(name), fn), timeout=60)
+            except CamError as e:
+                return {"error": str(e)}
+            if code == 200 and body[:5] == b"%PDF-":
+                data = body
+                break
+        if data is None:
+            return {"error": "the session has no PDF yet"}
+        try:
+            os.makedirs(self.save_dir, exist_ok=True)
+            safe = "".join(c if c.isalnum() or c in "-_ ." else "_" for c in name).strip() or "scan"
+            path, n = os.path.join(self.save_dir, safe + ".pdf"), 2
+            while os.path.exists(path):
+                path, n = os.path.join(self.save_dir, "%s-%d.pdf" % (safe, n)), n + 1
+            with open(path + ".tmp", "wb") as f:
+                f.write(data)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            return {"error": "could not save: %s" % e}
+        with self.lock:
+            self.s["saved"] = path
+        self.log("saved %s (%d KB)" % (path, len(data) // 1024))
+        return {"path": path}
 
     def settings(self, body):
         with self.lock:
@@ -412,6 +532,9 @@ class Supervisor:
                 raise Busy("nothing is waiting for an answer")
             if action not in [a["id"] for a in att["actions"]]:
                 raise ValueError("not an answer to this question")
+        if att["kind"] == "first_page":
+            return self._answer_first(action)
+        with self.lock:
             kind, sheets = att["kind"], self.s["retry_sheets"]
             self.s["attention"] = None
             self.s["unsure"] = 0

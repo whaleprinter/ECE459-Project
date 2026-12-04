@@ -36,6 +36,11 @@ IDLE_WAIT_S = 3.0
 REVIEW_STREAK = 3      # this many unsure readings in a row: position is only assumed
 
 REVIEW_KINDS = ("suspect", "unread")
+# Turn page (the keypad's +) turns whatever the page numbers say: these questions
+# step aside for it, and a turn it starts only stops for these (the book is not
+# in view, or the page image did not change)
+TURN_CLEARS = ("no_turn", "turn_failed", "extra", "backward", "short", "unsure")
+TURN_HOLDS = ("no_book", "no_turn")
 FLAG_KINDS = ("no_book", "no_turn", "extra", "backward", "short", "suspect", "unread")
 
 
@@ -386,16 +391,22 @@ class Supervisor:
         return {"ok": True}
 
     def turn_page(self):
-        """Turn the page with the arm now, then capture, as Next page does by
-        the arm, whatever the session's turns setting says."""
+        """Turn the page with the arm now, then capture, whatever the session's
+        turns setting says, and whatever the page numbers say: a question about
+        the numbers steps aside, and this turn does not stop for one."""
         self._need_ready()
         with self.lock:
             if self.s["state"] != "running":
                 raise Busy("no session is running")
-            if self.s["attention"]:
+            att = self.s["attention"]
+            if att and att["kind"] not in TURN_CLEARS:
                 raise Busy("answer the question on screen first")
         self._need_arm()
-        self._run_cycle(turn=True, sheets=self.s["sheets"])
+        with self.lock:
+            if att:
+                self.log("turn page: set aside \"%s\"" % att["title"])
+            self.s.update(attention=None, unsure=0)
+        self._run_cycle(turn=True, sheets=self.s["sheets"], quiet=True)
         return {"ok": True}
 
     def finish(self):
@@ -549,14 +560,14 @@ class Supervisor:
             self._run_cycle(turn=turn, sheets=sheets)
         return {"ok": True}
 
-    def _run_cycle(self, turn, sheets):
+    def _run_cycle(self, turn, sheets, quiet=False):
         with self.lock:
             if self.cycle_busy():
                 raise Busy("a turn or capture is still finishing")
             self.s["deadline"] = None
             self.s["retry_sheets"] = sheets
             self.s["phase"] = "turning" if turn else "capturing"
-            self.cycle = threading.Thread(target=self._cycle, args=(turn, sheets), daemon=True)
+            self.cycle = threading.Thread(target=self._cycle, args=(turn, sheets, quiet), daemon=True)
             self.cycle.start()
 
     def _hold(self, kind, rec=None):
@@ -565,7 +576,7 @@ class Supervisor:
             self.s["deadline"] = None
         self.log("session needs you: %s" % self.s["attention"]["title"])
 
-    def _cycle(self, turn, sheets):
+    def _cycle(self, turn, sheets, quiet=False):
         try:
             if turn and not self._turn():
                 return
@@ -576,7 +587,7 @@ class Supervisor:
                     if self.latched:
                         return
                     time.sleep(0.05)
-            self._capture(sheets)
+            self._capture(sheets, quiet)
         except Exception as e:      # the thread must never die silently with the session running
             self.log("session cycle failed: %s" % e)
             self._hold("camera", {"error": str(e)})
@@ -605,7 +616,7 @@ class Supervisor:
             time.sleep(0.05)
         return not self.latched
 
-    def _capture(self, sheets):
+    def _capture(self, sheets, quiet=False):
         self.s["phase"] = "capturing"
         flip = threading.Timer(READING_AFTER_S, self._to_reading)
         flip.daemon = True
@@ -617,13 +628,14 @@ class Supervisor:
             return
         finally:
             flip.cancel()
-        self._record(rec, sheets)
+        self._record(rec, sheets, quiet)
 
     def _to_reading(self):
         if self.s["phase"] == "capturing":
             self.s["phase"] = "reading"
 
-    def _record(self, rec, sheets):
+    def _record(self, rec, sheets, quiet=False):
+        """quiet: a Turn page turn, which only stops for TURN_HOLDS."""
         kind = rec.get("kind")
         ev = rec.get("event") or {}
         with self.lock:
@@ -639,7 +651,12 @@ class Supervisor:
             s["unsure"] = s["unsure"] + 1 if kind in REVIEW_KINDS else 0
             if not self.latched and s["state"] != "paused":
                 s["deadline"] = time.time() + s["interval"]
-        if kind in ("no_book", "no_turn", "extra", "backward", "short"):
+        if quiet:
+            if kind in TURN_HOLDS:
+                self._hold(kind, rec)
+            with self.lock:
+                self.s["unsure"] = 0
+        elif kind in ("no_book", "no_turn", "extra", "backward", "short"):
             self._hold(kind, rec)
         elif self.s["unsure"] >= REVIEW_STREAK:
             self._hold("unsure", rec)

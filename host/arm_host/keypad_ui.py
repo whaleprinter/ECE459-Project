@@ -35,7 +35,7 @@ raw commands stay on the main screen.
 import threading
 import time
 
-from supervisor import Busy, CamError
+from supervisor import TURN_CLEARS, Busy, CamError
 
 CONFIRM_S = 4.0        # a move asks for OK twice, the second within this long
 # The switch inputs, as the Mega Shield labels their connectors
@@ -73,7 +73,7 @@ SETUP_NUMBERS = {"first": (0, 9999, False), "last": (0, 9999, False), "interval"
 LEGEND = [
     ("NumLock", "", "not used"), ("/", "HELP", "this key map"), ("*", "FINISH", "hold 2 s: finish and save the PDF"),
     ("-", "TIMER", "timer on or off"),
-    ("7", "BACK", "back"), ("8", "UP", "up"), ("9", "MENU", "the menu"), ("+", "NEXT PAGE", "turn the page now"),
+    ("7", "BACK", "back"), ("8", "UP", "up"), ("9", "MENU", "the menu"), ("+", "NEXT PAGE", "turn the page now, by the arm"),
     ("4", "LEFT", "less"), ("5", "OK", "select, confirm"), ("6", "RIGHT", "more"),
     ("1", "CAMERA", "live camera"), ("2", "DOWN", "down"), ("3", "TURNS", "recent turns"),
     ("Enter", "START / PAUSE", "start, pause, resume"),
@@ -208,6 +208,8 @@ class KeypadUI:
                 self.toast("Check the arm, then press OK if the position is right.")
             return
         att = s.get("attention")
+        if att and meaning == "next" and att["kind"] in TURN_CLEARS and self._state() == "running":
+            att = None          # + turns the page whatever the page numbers said
         if att:
             n = len(att["actions"])
             if meaning == "up":
@@ -232,8 +234,9 @@ class KeypadUI:
                 self.toast("Paused. Press START/PAUSE to resume first.")
             elif not self._active():
                 self._turn_once(now)            # no session: one page turn by the arm, nothing captured
-            else:
-                self._try(sup.next_page)
+            elif self._try(sup.turn_page):      # a session: the arm turns it, then it is captured
+                self.answer = 0
+                self.toast("Turning the page.")
         elif meaning == "timer":
             if self._active() or self._state() == "paused":
                 on = not s["timer_on"]
@@ -832,7 +835,8 @@ class KeypadUI:
         if sup.doubt:
             return [("5", "The position is right"), ("0", "Stop")]
         if s.get("attention"):
-            return [("8 2", "Choose"), ("5", "OK"), ("1", "Camera"), ("0", "Stop")]
+            turn = [("+", "Turn anyway")] if s["attention"]["kind"] in TURN_CLEARS and state == "running" else []
+            return [("8 2", "Choose"), ("5", "OK")] + turn + [("1", "Camera"), ("0", "Stop")]
         if self.screen == "menu":
             return [("8 2", "Choose"), ("5", "Open"), ("7", "Back"), ("0", "Stop")]
         if self.screen in ("setup", "display"):
@@ -862,7 +866,7 @@ class KeypadUI:
         if self.screen in ("camera", "turns"):
             return [("7", "Back"), ("9", "Menu"), ("0", "Stop")]
         if state in ("running", "pausing"):
-            return [("+", "Next page"), ("Enter", "Pause"), ("-", "Timer"), ("0", "Stop")]
+            return [("+", "Turn page"), ("Enter", "Pause"), ("-", "Timer"), ("0", "Stop")]
         if state == "paused":
             return [("Enter", "Resume"), ("*", "Hold: finish"), ("9", "Menu"), ("0", "Stop")]
         if self.confirm and self.confirm[0] == "turn_once" and time.time() - self.confirm[1] < CONFIRM_S:

@@ -262,7 +262,7 @@ class Screens(Rig):
     def test_hints_change_with_the_state(self):
         self.assertIn(("Enter", "Start"), self.kp.snapshot()["hints"])
         self.start_session()
-        self.assertIn(("+", "Next page"), self.kp.snapshot()["hints"])
+        self.assertIn(("+", "Turn page"), self.kp.snapshot()["hints"])
         self.press("KP0")
         self.assertEqual(self.kp.snapshot()["hints"], [(".", "Hold: release the stop")])
 
@@ -818,6 +818,56 @@ class CameraStart(Rig):
         self.assertEqual(self.sup.s["state"], "finished")
         self.assertIn("not saved", self.kp.toast_text)
         self.assertEqual(os.listdir(self.sup.save_dir), [])
+
+
+class PlusTurns(Rig):
+    """+ in a session: the arm turns the page and it is captured, whatever the
+    page numbers say."""
+    def setUp(self):
+        super().setUp()
+        from test_supervisor import FAST_TURN
+        self.ui.turner.params = dict(self.ui.turner.params, use_in_session=False, **FAST_TURN)
+
+    def plus(self):
+        self.press("KPPLUS")
+        self.assertTrue(wait(lambda: self.ui.turner.finished and not self.sup.cycle_busy(), 30))
+
+    def test_plus_turns_by_arm_even_in_a_hand_session(self):
+        self.start_session()
+        self.assertEqual(self.sup.mode(), "hand")
+        self.plus()
+        self.assertEqual(self.sup.s["left"], 218)
+        self.assertEqual(self.cam.sheets, [0, 1])
+
+    def test_a_question_about_the_numbers_steps_aside(self):
+        self.start_session()
+        self.sup._hold("extra", {"event": {"extra_sheets": 1, "missing_pages": [218, 219]}})
+        self.assertIn(("+", "Turn anyway"), self.kp.snapshot()["hints"])
+        self.plus()
+        self.assertIsNone(self.sup.s["attention"])
+        self.assertEqual(self.cam.sheets, [0, 1])
+
+    def test_a_turn_by_plus_does_not_stop_for_the_numbers(self):
+        self.start_session()
+        self.cam.script = ["extra"]
+        self.plus()
+        self.assertIsNone(self.sup.s["attention"])
+        self.assertEqual(self.sup.s["state"], "running")
+
+    def test_it_still_stops_when_the_page_image_did_not_change(self):
+        self.start_session()
+        self.cam.script = ["no_turn"]
+        self.plus()
+        self.assertEqual(self.sup.s["attention"]["kind"], "no_turn")
+        self.plus()                                   # + again: try the turn again
+        self.assertIsNone(self.sup.s["attention"])
+
+    def test_no_book_still_needs_an_answer(self):
+        self.start_session()
+        self.sup._hold("no_book")
+        self.press("KPPLUS")
+        self.assertEqual(self.sup.s["attention"]["kind"], "no_book")
+        self.assertIn("Answer the question", self.kp.toast_text)
 
 
 if __name__ == "__main__":

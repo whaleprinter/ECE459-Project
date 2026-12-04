@@ -538,7 +538,10 @@ function renderRun(s, f, st, connected) {
   $("sessNext").disabled = !canNext(state);
   $("sessNext").title = s.mode === "hand" ? "Turn the page by hand first: this captures it" : "Turns the page with the arm, then captures it";
   const turning = !!(state.turn && (state.turn.running || state.turn.parking));
-  $("turnPage").disabled = f.latched || f.doubt || s.busy || turning || paused || !!s.attention || !connected;
+  // a question about the page numbers does not stop Turn page: it steps aside
+  const turnClears = ["no_turn", "turn_failed", "extra", "backward", "short", "unsure"];
+  const blocking = s.attention && !(active && turnClears.includes(s.attention.kind));
+  $("turnPage").disabled = f.latched || f.doubt || s.busy || turning || paused || !!blocking || !connected || s.state === "starting";
   $("turnPage").textContent = turning && !active ? "Turning" : "Turn page";
   if (document.activeElement !== $("turnsArm")) $("turnsArm").checked = s.mode === "arm";
   $("sessFinish").disabled = s.busy || !(active || paused);

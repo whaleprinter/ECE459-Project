@@ -71,9 +71,12 @@ class Rig(unittest.TestCase):
         self.kp.handle(key, "up")
 
     def start_session(self, first=216):
-        self.press("KPENTER")                    # opens the settings
+        """The flow on the keypad: Enter (settings), Enter (type), the page, Enter (save), Enter (start)."""
+        self.press("KPENTER")                    # opens the settings, on Starting page
         self.assertEqual(self.kp.screen, "setup")
-        self.kp.draft["first"] = first
+        self.press("KPENTER", *["KP" + d for d in str(first)])
+        self.press("KPENTER")                    # saves; the cursor moves to Start the session
+        self.assertEqual(self.kp.draft["first"], first)
         self.press("KPENTER")                    # starts
         self.assertTrue(wait(lambda: self.sup.s["state"] == "running" and not self.sup.cycle_busy()))
 
@@ -133,6 +136,7 @@ class Session(Rig):
         self.kp.handle("KP6", "repeat")
         self.kp.handle("KP6", "up")
         self.assertEqual(self.kp.draft["first"], 13)
+        self.kp.cursor = [r["key"] for r in self.kp.fields()].index("start")
         self.press("KPENTER")
         self.assertTrue(wait(lambda: self.sup.s["state"] == "running"))
         self.assertEqual(self.sup.s["first"], 13)
@@ -169,7 +173,7 @@ class Session(Rig):
         self.press("KP9", "KP5")                   # menu, settings
         rows = self.kp.fields()
         self.kp.cursor = [r["key"] for r in rows].index("hand")
-        self.press("KP6", "KP6")
+        self.press("KPENTER", "KP2", "KPENTER")    # type 2; the cursor moves to Resume
         self.press("KPENTER")                      # resume
         self.assertTrue(wait(lambda: self.sup.s["left"] == 220 and not self.sup.cycle_busy()))
         self.assertEqual(self.cam.sheets[-1], 2)
@@ -334,25 +338,22 @@ class TurnOnce(Rig):
         # set, not saved: turn_params.json next to the app stays as it is
         self.ui.turner.params = dict(self.ui.turner.params, use_in_session=False, **FAST_TURN)
 
-    def test_needs_two_presses(self):
-        self.press("KPPLUS")
-        time.sleep(0.3)
-        self.assertFalse(self.ui.turner.running or self.ui.turner.finished, "one press must not turn")
-        self.assertIn(("+", "Again: turn one page"), self.kp.snapshot()["hints"])
+    def test_one_press_turns_the_page(self):
         self.press("KPPLUS")
         self.assertTrue(wait(lambda: self.ui.turner.finished, 30), self.kp.snapshot()["toast"])
         self.assertTrue(wait(lambda: "Turn one page: done" in self.kp.snapshot()["toast"]))
         self.assertEqual(self.cam.sheets, [], "no session: nothing is captured")
 
-    def test_second_press_too_late(self):
+    def test_a_second_press_while_turning_does_not_start_another(self):
         self.press("KPPLUS")
-        self.kp.confirm = ("turn_once", time.time() - 5)
+        self.assertTrue(wait(lambda: self.ui.turner.running, 5))
+        first = self.kp.job
         self.press("KPPLUS")
-        time.sleep(0.3)
-        self.assertIsNone(self.kp.job)
+        self.assertIs(self.kp.job, first)
+        self.assertIn("busy", self.kp.snapshot()["toast"].lower())
 
     def test_stop_stops_the_turn(self):
-        self.press("KPPLUS", "KPPLUS")
+        self.press("KPPLUS")
         self.assertTrue(wait(lambda: self.ui.turner.running, 5))
         self.press("KP0")
         self.assertTrue(self.sup.latched)
@@ -473,6 +474,93 @@ class Park(TurnOnce):
         self.assertIn("Park:", self.kp.snapshot()["toast"])
 
 
+class Typing(Rig):
+    def on(self, key):
+        self.kp._go("setup")
+        self.kp.cursor = [r["key"] for r in self.kp.fields()].index(key)
+
+    def test_type_the_starting_page(self):
+        self.on("first")
+        self.press("KPENTER")
+        self.assertIsNotNone(self.kp.entry)
+        self.press("KP2", "KP1", "KP6")
+        self.assertEqual(self.kp.entry["buf"], "216")
+        self.press("KPENTER")
+        self.assertIsNone(self.kp.entry)
+        self.assertEqual(self.kp.draft["first"], 216)
+        rows = [r["key"] for r in self.kp.fields()]
+        self.assertEqual(rows[self.kp.cursor], "start", "the next Enter starts the session")
+        self.press("KP2")                          # the keypad is back to normal: 2 is down again
+        self.assertEqual(self.kp.cursor, (rows.index("start") + 1) % len(rows))
+
+    def test_zero_is_a_digit_while_typing(self):
+        self.on("first")
+        self.press("KPENTER", "KP1", "KP0", "KP0", "KPENTER")
+        self.assertFalse(self.sup.latched)
+        self.assertEqual(self.kp.draft["first"], 100)
+        self.press("KP0")                          # and STOP again afterwards
+        self.assertTrue(self.sup.latched)
+
+    def test_ok_starts_typing_too_and_star_cancels(self):
+        self.on("last")
+        self.press("KP5", "KP4", "KP2", "KPASTERISK")
+        self.assertIsNone(self.kp.entry)
+        self.assertEqual(self.kp.draft["last"], 0, "cancel keeps the old value")
+        self.assertIn("kept", self.kp.snapshot()["toast"])
+
+    def test_slash_deletes(self):
+        self.on("first")
+        self.press("KPENTER", "KP1", "KP2", "KPSLASH", "KP3", "KPENTER")
+        self.assertEqual(self.kp.draft["first"], 13)
+
+    def test_out_of_range_is_refused(self):
+        self.on("sheets")
+        self.press("KPENTER", "KP9", "KPENTER")
+        self.assertIsNotNone(self.kp.entry, "stays in number mode to type it again")
+        self.assertIn("1 to 5", self.kp.snapshot()["toast"])
+        self.press("KP3", "KPENTER")
+        self.assertEqual(self.kp.draft["sheets"], 3)
+
+    def test_movement_ends_number_mode_and_zero_stops(self):
+        """The key itself checks, not only the 10-a-second tick: with the tick off, 0 must still stop."""
+        self.kp.alive = False
+        time.sleep(0.25)                           # the tick thread has ended
+        self.on("first")
+        self.press("KPENTER", "KP4")
+        self.ui.link.move(100, 4, 5)
+        self.assertTrue(wait(lambda: self.ui.link.status.get("state") == "run"))
+        self.press("KP0")
+        self.assertIsNone(self.kp.entry)
+        self.assertTrue(self.sup.latched, "0 stopped the arm")
+
+    def test_movement_ends_number_mode_without_a_key(self):
+        self.on("first")
+        self.press("KPENTER")
+        self.ui.link.move(100, 4, 5)
+        self.assertTrue(wait(lambda: self.kp.entry is None, 3))
+        self.assertIn("STOP again", self.kp.snapshot()["toast"])
+
+    def test_no_typing_while_moving(self):
+        self.ui.link.move(100, 4, 5)
+        self.assertTrue(wait(lambda: self.ui.link.status.get("state") == "run"))
+        self.on("first")
+        self.press("KPENTER")
+        self.assertIsNone(self.kp.entry)
+
+    def test_turn_setting_with_point_and_minus(self):
+        self.kp._go("turnstep")
+        self.kp.cursor = [r["key"] for r in self.kp.turn_rows()].index("bulge_dtheta")
+        self.press("KPENTER", "KPMINUS", "KP2", "KPDOT", "KP5", "KPENTER")
+        self.assertEqual(self.ui.turner.params["bulge_dtheta"], -2.5)
+
+    def test_turns_setting(self):
+        self.on("turns")
+        was = self.ui.turner.enabled()
+        self.press("KP6")
+        self.assertEqual(self.ui.turner.enabled(), not was)
+        self.assertEqual(self.sup.mode(), "arm" if not was else "hand")
+
+
 class Looking(Rig):
     def test_switch_test_counts_and_clears(self):
         self.ui.link.switch_test["theta_min"].update(presses=2, releases=2)
@@ -527,6 +615,28 @@ class Http(Rig):
                 return r.status, json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
             return e.code, None
+
+    def test_turn_page_with_no_session(self):
+        from test_supervisor import FAST_TURN
+        self.ui.turner.params = dict(self.ui.turner.params, **FAST_TURN)
+        self.assertEqual(self.call("/api/turn_page", {}, "main")[0], 200)
+        self.assertTrue(wait(lambda: self.ui.turner.finished, 30))
+        self.assertEqual(self.cam.sheets, [])
+
+    def test_turn_page_in_a_hand_session_turns_by_arm_then_captures(self):
+        from test_supervisor import FAST_TURN
+        self.ui.turner.params = dict(self.ui.turner.params, use_in_session=False, **FAST_TURN)
+        self.start_session()
+        self.assertEqual(self.sup.mode(), "hand")
+        self.assertEqual(self.call("/api/turn_page", {}, "console")[0], 200)
+        self.assertTrue(wait(lambda: self.sup.s["left"] == 218 and not self.sup.cycle_busy(), 30))
+        self.assertTrue(self.ui.turner.finished, "the arm turned it")
+        self.assertEqual(self.cam.sheets, [0, 1])
+
+    def test_turn_page_refused_while_paused(self):
+        self.start_session()
+        self.sup.pause()
+        self.assertEqual(self.call("/api/turn_page", {}, "main")[0], 409)
 
     def test_keys_over_http(self):
         self.assertEqual(self.call("/api/key", {"key": "KP0", "event": "down"}, "keypad")[0], 200)

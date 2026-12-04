@@ -368,6 +368,19 @@ class Supervisor:
         self._run_cycle(turn=not hand, sheets=self.s["sheets"])
         return {"ok": True}
 
+    def turn_page(self):
+        """Turn the page with the arm now, then capture, as Next page does by
+        the arm, whatever the session's turns setting says."""
+        self._need_ready()
+        with self.lock:
+            if self.s["state"] != "running":
+                raise Busy("no session is running")
+            if self.s["attention"]:
+                raise Busy("answer the question on screen first")
+        self._need_arm()
+        self._run_cycle(turn=True, sheets=self.s["sheets"])
+        return {"ok": True}
+
     def finish(self):
         if self.cycle_busy():
             raise Busy("a turn or capture is still finishing")

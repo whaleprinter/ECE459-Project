@@ -54,12 +54,14 @@
             <button class="btn primary grow" id="sessStart">Start</button>
             <button class="btn primary grow" id="sessPause" hidden>Pause</button>
             <button class="btn grow" id="sessNext">Next page</button>
+            <button class="btn grow" id="turnPage" title="Turns the page with the arm now. In a session it is then captured.">Turn page</button>
             <button class="btn grow" id="sessFinish">Finish</button>
           </div>
           <div class="row-end sec-s">
             <label class="field" style="width: 118px;">Seconds a page<input type="number" id="interval" value="45" min="5"></label>
             <label class="field" style="width: 60px;">Sheets<input type="number" id="sheets" value="1" min="1"></label>
             <label class="check"><input type="checkbox" id="timerOn" checked> Timer on</label>
+            <label class="check" title="On: Next page and the timer turn pages with the arm. Off: you turn them by hand and Next page captures."><input type="checkbox" id="turnsArm"> Turn pages with the arm</label>
           </div>
           <div class="row-end" id="handRow" hidden style="margin-top: 14px;">
             <label class="field" style="width: 190px;">Sheets turned by hand<input type="number" id="handSheets" value="0"></label>

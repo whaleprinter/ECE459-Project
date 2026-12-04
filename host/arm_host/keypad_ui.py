@@ -59,11 +59,20 @@ KEYS = {
     "KP1": "camera", "END": "camera",
     "KP3": "turns", "PAGEDOWN": "turns",
 }
+# Number mode: on a number setting, Enter (or OK) makes the keys plain digits
+# until Enter saves it or * cancels it. Both Num Lock states again.
+DIGITS = {"KP0": "0", "INSERT": "0", "KP1": "1", "END": "1", "KP2": "2", "DOWN": "2", "KP3": "3",
+          "PAGEDOWN": "3", "KP4": "4", "LEFT": "4", "KP5": "5", "KP6": "6", "RIGHT": "6", "KP7": "7",
+          "HOME": "7", "KP8": "8", "UP": "8", "KP9": "9", "PAGEUP": "9"}
+# Session settings that take a typed number: (lowest, highest, minus sign allowed)
+SETUP_NUMBERS = {"first": (1, 9999, False), "last": (0, 9999, False), "interval": (5, 600, False),
+                 "sheets": (1, 5, False), "hand": (-20, 20, True)}
+
 # The key map, in keypad order: (key, label, what it does)
 LEGEND = [
     ("NumLock", "", "not used"), ("/", "HELP", "this key map"), ("*", "FINISH", "hold 2 s: finish the session"),
     ("-", "TIMER", "timer on or off"),
-    ("7", "BACK", "back"), ("8", "UP", "up"), ("9", "MENU", "the menu"), ("+", "NEXT PAGE", "turn the page now (no session: press twice)"),
+    ("7", "BACK", "back"), ("8", "UP", "up"), ("9", "MENU", "the menu"), ("+", "NEXT PAGE", "turn the page now"),
     ("4", "LEFT", "less"), ("5", "OK", "select, confirm"), ("6", "RIGHT", "more"),
     ("1", "CAMERA", "live camera"), ("2", "DOWN", "down"), ("3", "TURNS", "recent turns"),
     ("Enter", "START / PAUSE", "start, pause, resume"),
@@ -98,6 +107,7 @@ class KeypadUI:
         self.camera_home = False
         self.draft = {"first": 1, "last": 0, "interval": 45, "sheets": 1, "timer_on": True, "hand": 0}
         self.confirm = None               # (machine row, time) waiting for its second OK
+        self.entry = None                 # number mode: what is being typed, see _start_entry
         self.job = None                   # the machine action running now, a thread
         self.job_label = ""
         self.alive = True
@@ -142,6 +152,14 @@ class KeypadUI:
                 self.held.pop(meaning, None)
                 self.arrow_down.pop(meaning, None)
                 return
+            if self.entry and event in ("down", "repeat"):
+                if self._moving_now():
+                    # Something moves: 0 must be STOP again. The key keeps its normal meaning.
+                    self._cancel_entry("Number entry stopped: the arm is moving. 0 is STOP again.")
+                else:
+                    if event == "down":
+                        self._entry_key(key)
+                    return
             if meaning == "stop" and event == "down":   # first, whatever else is going on
                 self._sup().estop("keypad")
                 self.help = False
@@ -202,7 +220,9 @@ class KeypadUI:
             else:
                 self.toast("Answer the question first: up or down, then OK.")
             return
-        if meaning == "play":
+        if meaning in ("play", "ok") and self._entry_target():
+            self._start_entry()
+        elif meaning == "play":
             self._play()
         elif meaning == "next":
             if self._state() == "paused":
@@ -223,14 +243,100 @@ class KeypadUI:
             self._screen_key(meaning, repeat, now)
 
     def _turn_once(self, now):
-        """NEXT PAGE with no session: the staged page turn, once, after a second press."""
-        if self.confirm and self.confirm[0] == "turn_once" and now - self.confirm[1] < CONFIRM_S:
-            self.confirm = None
-            self.toast_until = 0.0
-            self._run_job("Turn one page", "turn_once")
+        """NEXT PAGE with no session: the arm turns one page, at once. Nothing is captured."""
+        self.confirm = None
+        self.toast_until = 0.0
+        self._run_job("Turn one page", "turn_once")
+
+    # ----- number mode -----
+    def _entry_target(self):
+        """The number setting under the cursor, as {key, label, low, high, signed, decimal, unit}, or None."""
+        if self.screen == "setup":
+            rows = self.fields()
+            row = rows[min(self.cursor, len(rows) - 1)]
+            if row["key"] in SETUP_NUMBERS:
+                low, high, signed = SETUP_NUMBERS[row["key"]]
+                return {"key": row["key"], "label": row["label"], "low": low, "high": high, "signed": signed,
+                        "decimal": False, "unit": "", "screen": "setup"}
+        if self.screen == "turnstep" and not self.ui.turner.running:
+            rows = self.turn_rows()
+            row = rows[min(self.cursor, len(rows) - 1)]
+            if not row.get("action") and not row.get("bool") and row.get("low") is not None:
+                return {"key": row["key"], "label": row["label"], "low": row["low"], "high": row["high"],
+                        "signed": row["low"] < 0, "decimal": True, "unit": row["unit"], "screen": "turnstep"}
+        return None
+
+    def _moving_now(self):
+        t, sup = self.ui.turner, self._sup()
+        return bool(sup.mega_moving() or t.running or t.parking or sup.cycle_busy()
+                    or (self.job and self.job.is_alive()))
+
+    def _start_entry(self):
+        target = self._entry_target()
+        if self._moving_now():
+            self.toast("Wait until the arm stops: while typing, 0 is a digit, not STOP.")
             return
-        self.confirm = ("turn_once", now)
-        self.toast("Press NEXT PAGE again to turn one page now. No session is running, so nothing is captured. Keep clear.")
+        self.entry = dict(target, buf="")
+        self.toast_until = 0.0
+
+    def _cancel_entry(self, why):
+        self.entry = None
+        self.toast(why)
+
+    def _entry_key(self, key):
+        e = self.entry
+        ch = DIGITS.get(key)
+        if ch is not None:
+            if len(e["buf"].lstrip("-")) < 7:
+                e["buf"] += ch
+        elif key in ("KPDOT", "DELETE"):
+            if e["decimal"] and "." not in e["buf"]:
+                e["buf"] += "0." if e["buf"] in ("", "-") else "."
+        elif key == "KPMINUS":
+            if e["signed"]:
+                e["buf"] = e["buf"][1:] if e["buf"].startswith("-") else "-" + e["buf"]
+        elif key in ("KPSLASH", "BACKSPACE"):
+            e["buf"] = e["buf"][:-1]
+        elif key in ("KPASTERISK", "ESC"):
+            self._cancel_entry("Cancelled: %s kept as it was." % e["label"].lower())
+        elif key in ("KPENTER", "ENTER"):
+            self._save_entry()
+        else:
+            self.toast("Typing a number: Enter saves, * cancels.")
+
+    def _save_entry(self):
+        e = self.entry
+        if e["buf"] in ("", "-", "0.", "-0."):
+            self._cancel_entry("Nothing typed: %s kept as it was." % e["label"].lower())
+            return
+        try:
+            v = float(e["buf"])
+        except ValueError:
+            self.toast("That is not a number.")
+            return
+        if not e["decimal"]:
+            v = int(round(v))
+        if not e["low"] <= v <= e["high"]:
+            self.toast("%s must be from %s to %s. Type it again." % (e["label"], _num(e["low"]), _num(e["high"])))
+            e["buf"] = ""
+            return
+        key, ok = e["key"], True
+        if e["screen"] == "turnstep":
+            ok = self._try(self.ui.turner.set_params, {key: round(v, 3)})
+        elif key in ("interval", "sheets") and self._state() in ("running", "pausing", "paused"):
+            ok = self._try(self._sup().settings, {key: v})
+        else:
+            self.draft[key] = v
+        self.entry = None
+        if ok:
+            self.toast("%s: %s%s." % (e["label"], _num(v), (" " + e["unit"]) if e["unit"] else ""))
+            # the next Enter starts or resumes the session
+            nxt = {"first": ("start", "Starting page %s. Press Enter to start the session."),
+                   "hand": ("resume", "%s sheets turned by hand. Press Enter to resume.")}.get(key)
+            keys = [r["key"] for r in self.fields()] if e["screen"] == "setup" else []
+            if nxt and nxt[0] in keys:
+                self.cursor = keys.index(nxt[0])
+                self.toast(nxt[1] % _num(v))
 
     def _play(self):
         sup, state = self._sup(), self._state()
@@ -293,7 +399,7 @@ class KeypadUI:
                     self._start()
                 elif key == "resume":
                     self._play()
-                elif key in ("timer_on", "theme", "camera_home"):
+                elif key in ("timer_on", "turns", "theme", "camera_home"):
                     self._change(key, 1, 0)
                 else:
                     self.cursor = (self.cursor + 1) % len(rows)
@@ -585,7 +691,8 @@ class KeypadUI:
                      {"key": "last", "label": "Last page", "text": str(d["last"]) if d["last"] else "Not set"}]
         rows += [{"key": "interval", "label": "Seconds a page", "text": "%d s" % src["interval"]},
                  {"key": "sheets", "label": "Sheets each turn", "text": str(src["sheets"])},
-                 {"key": "timer_on", "label": "Timer", "text": "On" if src["timer_on"] else "Off"}]
+                 {"key": "timer_on", "label": "Timer", "text": "On" if src["timer_on"] else "Off"},
+                 {"key": "turns", "label": "Turns", "text": "By the arm" if self.ui.turner.enabled() else "By hand"}]
         if state == "paused":
             rows += [{"key": "hand", "label": "Sheets turned by hand", "text": str(d["hand"])},
                      {"key": "resume", "label": "Resume the session", "action": True}]
@@ -612,6 +719,10 @@ class KeypadUI:
             self._try(sup.settings, {"timer_on": not cur}) if live else d.update(timer_on=not cur)
         elif key == "hand":
             d["hand"] = max(-20, min(20, d["hand"] + sign))
+        elif key == "turns":
+            t = self.ui.turner
+            if self._try(t.set_params, {"use_in_session": not t.enabled()}):
+                self.toast("Turns: %s." % ("by the arm" if t.enabled() else "by hand: Next page captures"))
         elif key == "theme":
             self.theme = "light" if self.theme == "dark" else "dark"
         elif key == "camera_home":
@@ -644,6 +755,8 @@ class KeypadUI:
                     elif self._try(sup.finish):
                         self._go("home")
                         self.toast("Session finished. The scan is under Results.")
+            if self.entry and self._moving_now():
+                self._cancel_entry("Number entry stopped: the arm is moving. 0 is STOP again.")
             # a question that went away resets its cursor
             if not self._session().get("attention"):
                 self.answer = 0
@@ -675,6 +788,7 @@ class KeypadUI:
                 "menu": [label for _, label in MENU],
                 "fields": self.fields() if self.screen == "setup" else self._display_rows() if self.screen == "display" else [],
                 "hold": hold, "toast": self.toast_text if now < self.toast_until else "",
+                "entry": dict(self.entry) if self.entry else None,
                 "keytest": self.keytest, "theme": self.theme, "camera_home": self.camera_home,
                 "connected": self.connected(), "hints": self._hints(), "legend": LEGEND,
                 "machine": self.machine_rows() if self.screen == "machine" else [],
@@ -691,6 +805,10 @@ class KeypadUI:
     def _hints(self):
         """The keys that do something right now, for the bar along the bottom."""
         sup, s, state = self._sup(), self._session(), self._state()
+        if self.entry:
+            e = self.entry
+            return ([("0-9", "Digits")] + ([(".", "Point")] if e["decimal"] else []) + ([("-", "Minus")] if e["signed"] else [])
+                    + [("/", "Delete"), ("*", "Cancel"), ("Enter", "Save")])
         if self.help:
             return [("/", "Close")]
         if sup.latched:
@@ -702,6 +820,8 @@ class KeypadUI:
         if self.screen == "menu":
             return [("8 2", "Choose"), ("5", "Open"), ("7", "Back"), ("0", "Stop")]
         if self.screen in ("setup", "display"):
+            if self._entry_target():
+                return [("8 2", "Row"), ("Enter", "Type a number"), ("4 6", "Change"), ("7", "Back")]
             go = [("Enter", "Start")] if self.screen == "setup" and state in ("idle", "finished") else \
                  [("Enter", "Resume")] if state == "paused" else []
             return [("8 2", "Row"), ("4 6", "Change")] + go + [("7", "Back")]
@@ -718,7 +838,9 @@ class KeypadUI:
                 return [("8 2", "Choose"), ("5", "Do it"), ("0", "Stop")]
             if self.confirm and time.time() - self.confirm[1] < CONFIRM_S:
                 return [("5", "Again: start"), ("7", "Cancel"), ("0", "Stop")]
-            return [("8 2", "Row"), ("4 6", "Change"), ("5", "Start (twice)"), ("7", "Back"), ("0", "Stop")]
+            if self._entry_target():
+                return [("8 2", "Row"), ("Enter", "Type a number"), ("4 6", "Change"), ("7", "Back"), ("0", "Stop")]
+            return [("8 2", "Row"), ("5", "Start (twice)"), ("7", "Back"), ("0", "Stop")]
         if self.screen == "diag":
             return [("8 2", "Scroll"), ("7", "Back"), ("0", "Stop")]
         if self.screen in ("camera", "turns"):

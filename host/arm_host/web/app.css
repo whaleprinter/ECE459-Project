@@ -221,4 +221,8 @@ body.pt { min-height: 100vh; }
 .panel-stages li.stage-done { color: var(--text); }
 .panel-stages li.stage-now, .panel-stages li.stage-next { color: var(--accent); }
 .panel-list li.panel-more { color: var(--muted); font-style: italic; font-size: 18px; border-bottom: 0; }
+.panel-list li.typing .panel-row-value { color: var(--accent); border-bottom: 2px solid var(--accent); }
+.panel-entry { position: absolute; left: 0; right: 0; bottom: 0; background: var(--background); color: var(--accent); font-size: 22px; line-height: 1.35; border-top: 2px solid var(--accent); padding-top: 6px; }
+.panel .stop.indicator.typing { border-style: dashed; color: var(--accent); }
+.panel .stop.indicator.typing span:last-child { font-size: 17px; text-align: center; padding: 0 8px; }
 

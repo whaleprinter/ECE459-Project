@@ -404,6 +404,8 @@ $("sessStart").onclick = () => act(() => {
 });
 $("sessPause").onclick = () => act(() => api("/api/session/pause", {}));
 $("sessNext").onclick = () => act(() => api("/api/session/next", {}));
+$("turnPage").onclick = () => act(() => api("/api/turn_page", {}));
+$("turnsArm").onchange = e => act(() => api("/api/turn/params", { params: { use_in_session: e.target.checked } }));
 $("sessFinish").onclick = () => act(() => api("/api/session/finish", {}));
 const saveSettings = () => act(() => api("/api/session/settings", { interval: $("interval").value, sheets: $("sheets").value, timer_on: $("timerOn").checked }));
 $("interval").onchange = $("sheets").onchange = $("timerOn").onchange = saveSettings;
@@ -529,7 +531,11 @@ function renderRun(s, f, st, connected) {
   $("sessStart").disabled = f.latched || f.doubt || s.busy;
   $("sessPause").hidden = !active; $("sessPause").textContent = s.state === "pausing" ? "Pausing" : "Pause"; $("sessPause").disabled = s.state === "pausing";
   $("sessNext").disabled = !canNext(state);
-  $("sessNext").title = s.mode === "hand" ? "Turn the page by hand first: this captures it" : "";
+  $("sessNext").title = s.mode === "hand" ? "Turn the page by hand first: this captures it" : "Turns the page with the arm, then captures it";
+  const turning = !!(state.turn && (state.turn.running || state.turn.parking));
+  $("turnPage").disabled = f.latched || f.doubt || s.busy || turning || paused || !!s.attention || !connected;
+  $("turnPage").textContent = turning && !active ? "Turning" : "Turn page";
+  if (document.activeElement !== $("turnsArm")) $("turnsArm").checked = s.mode === "arm";
   $("sessFinish").disabled = s.busy || !(active || paused);
   $("handRow").hidden = !paused;
   for (const id of ["sName", "sFirst", "sLast"]) $(id).disabled = active || paused;
@@ -543,7 +549,7 @@ function renderRun(s, f, st, connected) {
     const box = $("turns"); box.textContent = "";
     s.turns.forEach(t => { const r = el("div", "list-row" + (t.flag ? " flag" : "")); r.appendChild(el("span", "", "Turn " + t.n)); r.appendChild(el("span", "", "pp. " + t.pages)); r.appendChild(el("span", "", t.text)); box.appendChild(r); });
   }
-  $("pMode").textContent = s.mode === "arm" ? "By the arm" : "By hand: tick Use for session turns under Turn";
+  $("pMode").textContent = s.mode === "arm" ? "By the arm" : "By hand: tick Turn pages with the arm";
   $("pArm").textContent = !connected ? "Not connected" : f.latched ? "Stopped" : (st.homed === "theta,r" ? "Homed" : "Not homed") + ", " + (st.state || "—");
   $("pPos").textContent = typeof st.theta === "number" ? `θ ${st.theta.toFixed(1)}°, r ${st.r.toFixed(1)} mm` : "—";
   $("pCam").textContent = state.camera_ok ? "Answering" : "Not answering";

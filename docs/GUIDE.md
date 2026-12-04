@@ -83,7 +83,7 @@ The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/pane
 | 0 (wide) | STOP | Emergency stop, one press, from any screen |
 | . | RELEASE | Hold 2 s to release the stop |
 | Enter (tall) | START / PAUSE | Start (opens the session settings first, press it again to start), pause, resume |
-| + (tall) | NEXT PAGE | Turn the page now. With no session running, press it twice to turn one page by the arm (nothing is captured) |
+| + (tall) | NEXT PAGE | Turn the page now. In a session it follows the session's Turns setting; with no session the arm turns one page (nothing is captured) |
 | − | TIMER | Timer on or off |
 | * | FINISH | Hold 2 s to finish the session |
 | / | HELP | The key map, on screen |
@@ -93,6 +93,10 @@ The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/pane
 | 1 / 3 | CAMERA / TURNS | Live camera view, recent turns |
 
 The bar along the bottom of the screen always shows the keys that do something right now. Num Lock is ignored: both kinds of code a keypad can send work.
+
+**Typing a number.** On any number setting (starting page, last page, seconds a page, sheets, sheets turned by hand, and the page-turn settings), press Enter (or OK). The keypad becomes a plain number pad: the digit keys type, `.` adds a decimal point, `−` a minus sign where one is allowed, `/` deletes the last digit and `*` cancels. Enter again saves it and the keys go back to their usual jobs. A value out of range is refused and you type it again. After the starting page, the cursor moves to Start the session, so starting is Enter, Enter, the page, Enter, Enter.
+
+**While typing, 0 is a digit, not STOP.** So typing is refused while anything moves, and it ends by itself the moment the arm starts moving (a timed turn, say), making 0 STOP again. The STOP block on the screen says when 0 is a digit.
 
 **The screens.** Status (the home screen) and, from MENU (9):
 
@@ -279,7 +283,9 @@ On the **Run** view, or from the console.
 
 Each cycle is turn, settle, capture, read, then wait. The timer starts once the page has landed, so you can begin reading during the capture.
 
-**By hand or by arm.** Until **Use for session turns** is ticked on the Turn view, the Run view shows "By hand": turn the page yourself and press **Next page**, which means "I turned it, capture now". The timer only reminds you. Once it is ticked, the arm turns the page when the timer ends or when you press **Next page**.
+**Turn page.** One press turns the page with the arm, on the Run view (**Turn page**) or the keypad (**+** with no session). With no session it only turns the page; in a running session the page is then captured, whatever the session's Turns setting. It is refused while the stop is on, while a session is paused (resume first) and until the arm is homed.
+
+**By hand or by arm.** The session's **Turns** setting (**Turn pages with the arm** on the Run view, **Turns** in the keypad's Session settings; the Turn view's **Use for session turns** is the same setting) decides what **Next page** and the timer do. By the arm: the arm turns the page, then it is captured. By hand: turn the page yourself and press **Next page**, which means "I turned it, capture now", and the timer only reminds you.
 
 **Pause** takes effect after the current turn and capture, because the Mega cannot pause a move. If you turn pages by hand while paused, type how many into **Sheets turned by hand** before **Resume**, so the count stays right.
 

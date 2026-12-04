@@ -1034,7 +1034,7 @@ WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; chars
              ".css": "text/css; charset=utf-8", ".ttf": "font/ttf"}
 # All the console screen may do: named intents, never raw commands or settings
 CONSOLE_POSTS = ("/api/stop", "/api/release", "/api/session/start", "/api/session/pause", "/api/session/resume",
-                 "/api/session/next", "/api/session/finish", "/api/session/answer")
+                 "/api/session/next", "/api/session/finish", "/api/session/answer", "/api/turn_page")
 # bookcam actions that go through the camera gate; session_* only ever come from the Supervisor
 CAM_SETUP = ("calibrate_background", "calibrate_book", "tune", "rescan", "read")
 CAM_RESULTS = ("correct", "rebuild", "searchable")
@@ -1239,6 +1239,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, sup.resume(body))
             elif self.path == "/api/session/next":
                 self._send(200, sup.next_page())
+            elif self.path == "/api/turn_page":
+                # One press, one page turned by the arm: in a running session it is
+                # then captured; with no session it is only turned
+                if sup.session_active():
+                    self._send(200, sup.turn_page())
+                elif sup.s["state"] == "paused":
+                    raise Busy("the session is paused: resume it first")
+                else:
+                    s.need_idle()
+                    s.turner.start()
+                    self._send(200, {"ok": True, "session": False})
             elif self.path == "/api/session/finish":
                 self._send(200, sup.finish())
             elif self.path == "/api/session/settings":

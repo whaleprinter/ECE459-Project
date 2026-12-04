@@ -11,10 +11,14 @@ function show(id, on) { $(id).hidden = !on; }
 
 // A list with one row picked out, used by the menu, settings and questions
 function listRows(box, rows, cursor) {
+  const typing = st && st.keypad && st.keypad.entry;
   fill(box, rows.map((r, i) => {
     const li = el("li", i === cursor ? "on" : "");
     li.appendChild(el("span", "panel-row-label", r.label));
-    if (r.text !== undefined) li.appendChild(el("span", "panel-row-value", r.text));
+    if (typing && r.key === typing.key) {        // number mode: what is typed so far, with a cursor
+      li.classList.add("typing");
+      li.appendChild(el("span", "panel-row-value", (typing.buf || "") + "▌" + (typing.unit ? " " + typing.unit : "")));
+    } else if (r.text !== undefined) li.appendChild(el("span", "panel-row-value", r.text));
     if (r.action) li.classList.add("action");
     return li;
   }));
@@ -41,7 +45,7 @@ function renderSetup(s, kp) {
   $("setupHead").textContent = live ? "Session settings" : "A new session";
   $("setupSub").textContent = s.state === "paused" ? "Paused. Say how many sheets you turned by hand, then resume."
     : live ? "Changes apply to the running session at once."
-    : "Open the book first. Left and right change a value; holding them moves page numbers by 10.";
+    : "Open the book first. On a number, press Enter to type it, then Enter again to save.";
   listRows($("setupList"), kp.fields, kp.cursor);
 }
 
@@ -83,7 +87,7 @@ function renderTurnStep(kp) {
   st.hidden = !running;
   if (running) fill(st, ts.stages.map(s => el("li", "stage-" + (s.state || "todo"), (s.state === "done" ? "✓ " : s.state === "next" ? "› " : s.state === "now" ? "▸ " : "  ") + s.label)));
   const w = windowed(ts.rows, kp.cursor, running ? 3 : 9);
-  listRows($("tsList"), w.rows.map(r => ({ label: r.label + (r.key === kp.confirm ? "  (press OK again)" : ""), text: r.text, action: r.action })), w.cursor);
+  listRows($("tsList"), w.rows.map(r => ({ key: r.key, label: r.label + (r.key === kp.confirm ? "  (press OK again)" : ""), text: r.text, action: r.action })), w.cursor);
   [...$("tsList").children].forEach((li, i) => li.classList.toggle("armed", w.rows[i] && w.rows[i].key === kp.confirm));
   if (w.more) $("tsList").appendChild(el("li", "panel-more", "More below: press 2"));
 }
@@ -134,9 +138,10 @@ function renderHelp(kp) {
 
 function renderSide(s, f) {
   const block = $("stopBlock");
-  block.className = "stop indicator" + (f.latched ? " latched" : "");
-  $("stop1").textContent = f.latched ? "Stopped" : "STOP";
-  $("stop2").textContent = f.latched ? "hold . to release" : "key 0";
+  const typing = st.keypad && st.keypad.entry;
+  block.className = "stop indicator" + (f.latched ? " latched" : "") + (typing ? " typing" : "");
+  $("stop1").textContent = f.latched ? "Stopped" : typing ? "Typing" : "STOP";
+  $("stop2").textContent = f.latched ? "hold . to release" : typing ? "0 is a digit: finish with Enter or *" : "key 0";
   $("arm").textContent = lost || f.link === "lost" ? "Unknown" : f.latched ? "Stopped" : s.phase === "turning" ? "Turning" : s.mode === "hand" ? "By hand" : "Parked";
   $("cam").textContent = !st.camera_ok ? "Not answering" : s.phase === "capturing" || s.phase === "reading" ? "Capturing" : "Ready";
   $("link").textContent = lost || f.link === "lost" ? "Lost" : f.link === "stale" ? "Slow" : "Good";
@@ -185,11 +190,14 @@ function render() {
   if (kp.screen === "keytest") renderKeytest(kp);
   if (kp.screen === "camera") $("camHead").textContent = s.left === null ? "Camera" : `Camera, pages ${s.left} and ${s.left + 1}`;
 
-  show("busy", !!kp.busy);
+  const e = kp.entry;
+  show("entryBar", !!e);
+  if (e) $("entryBar").textContent = `Typing ${e.label.toLowerCase()} (${e.low} to ${e.high}). 0 is a digit now: Enter saves, * cancels.`;
+  show("busy", !!kp.busy && !e);
   $("busy").textContent = kp.busy ? `${kp.busy}: working. STOP (0) stops it.` : "";
   show("hold", !!kp.hold);
   if (kp.hold) { $("holdLabel").textContent = `Keep holding: ${kp.hold.label}`; $("holdBar").style.width = kp.hold.pct + "%"; }
-  show("toast", !!kp.toast && !kp.busy);
+  show("toast", !!kp.toast && !kp.busy && !e);
   $("toast").textContent = kp.toast;
 
   renderSide(s, f);

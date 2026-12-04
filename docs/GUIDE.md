@@ -40,6 +40,24 @@ Then open http://192.168.55.1:8000.
 
 `start.sh` is safe to run again: it leaves anything already running alone. If it has to start the app, the Mega resets and the arm needs setting up again (section 3).
 
+### At boot
+
+The page turner starts by itself when the Jetson boots: the camera, the app, the keypad reader and the display. The Jetson logs `lalitha` in automatically at power-on, and a desktop startup entry (`page-turner.desktop`, in `~/.config/autostart`) then runs `autostart.sh`, which runs `start.sh`. Each boot is logged in `~/arm/autostart.log`. After a boot, the arm still needs homing (section 3); the keypad's Machine screen can do it.
+
+To install the entry again, for example on a new Jetson:
+
+```bash
+ssh lalitha@192.168.55.1 'mkdir -p ~/.config/autostart && cp ~/arm/arm_host/page-turner.desktop ~/.config/autostart/'
+```
+
+To stop it starting at boot:
+
+```bash
+ssh lalitha@192.168.55.1 'rm ~/.config/autostart/page-turner.desktop'
+```
+
+It needs the automatic login (already on in `/etc/gdm3/custom.conf`). Without it, nothing starts until someone logs in at the screen.
+
 To stop both programs:
 
 ```bash
@@ -112,17 +130,7 @@ ssh lalitha@192.168.55.1 '~/arm/arm_host/display.sh'
 ssh lalitha@192.168.55.1 '~/arm/arm_host/display.sh stop'
 ```
 
-It does not start by itself after a reboot unless you choose to make it, by adding it to the desktop's startup programs:
-
-```bash
-ssh lalitha@192.168.55.1 'mkdir -p ~/.config/autostart && cp ~/arm/arm_host/page-turner-display.desktop ~/.config/autostart/'
-```
-
-To undo that:
-
-```bash
-ssh lalitha@192.168.55.1 'rm ~/.config/autostart/page-turner-display.desktop'
-```
+At boot, the whole page turner starts by itself, the display included (section 1).
 
 - **The screen lock:** the machine has no keyboard, so the desktop's lock screen is off for `lalitha` (`org.gnome.desktop.lockdown disable-lock-screen` true, `lock-enabled` false), as are blanking and suspending when idle. The Jetson logs in by itself at power-on and then locks at once, so `display.sh` also turns the lock off and unlocks the screen when it starts and every 50 s while it runs. `start.sh` starts the display too. To have a lock screen again, set `disable-lock-screen` back to false and `lock-enabled` to true, and stop the display.
 - **Size:** it is scaled for the 1024 x 768 screen. Change it with `PAGE_TURNER_DISPLAY_SCALE` (default 1.25).
@@ -150,7 +158,7 @@ scp Testing/jetson_vision/*.py lalitha@192.168.55.1:vision/
 ```
 
 ```bash
-scp -r host/arm_host/*.py host/arm_host/*.sh host/arm_host/*.desktop host/arm_host/README.md host/arm_host/web lalitha@192.168.55.1:arm/arm_host/
+scp -r host/arm_host/*.py host/arm_host/*.sh host/arm_host/*.desktop host/arm_host/*.rules host/arm_host/README.md host/arm_host/web lalitha@192.168.55.1:arm/arm_host/
 ```
 
 Copying changes nothing until the programs restart:

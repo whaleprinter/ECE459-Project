@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Page turner
+Comment=Starts the page turner at boot: camera, app, keypad reader and the display
+Exec=/home/lalitha/arm/arm_host/autostart.sh
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=3
+NoDisplay=true
+Terminal=false

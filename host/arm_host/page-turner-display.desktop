@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Page turner display
-Comment=The page turner's console, view only, full screen. Waits for the app.
-Exec=/bin/bash -c "$HOME/arm/arm_host/display.sh"
-X-GNOME-Autostart-enabled=true
-NoDisplay=true

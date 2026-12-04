@@ -324,7 +324,7 @@
       "netlist": "",
       "plot": "",
       "specctra_dsn": "",
-      "step": "",
+      "step": "Mega_Shield.step",
       "vrml": ""
     },
     "page_layout_descr_file": ""

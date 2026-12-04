@@ -493,5 +493,37 @@ class Screens(unittest.TestCase):
         servers[0].server_close()
 
 
+class Reconnect(unittest.TestCase):
+    """The Mega drops off USB (a brown-out): the app finds it again by itself."""
+
+    def setUp(self):
+        self.state = arm_host.UIState(None, True, "http://127.0.0.1:1", reconnect_period=0.1)
+        self.state.log = lambda text: None
+        self.state.connect()
+        self.state.start_reconnect_watch()
+
+    def tearDown(self):
+        self.state.disconnect(by_user=True)
+
+    def test_a_lost_link_comes_back_by_itself(self):
+        old = self.state.link
+        old.alive = False                                   # as the reader does when the port vanishes
+        self.assertTrue(wait(lambda: self.state.link is not old and self.state.link is not None
+                             and self.state.link.alive, 5))
+        self.assertEqual(self.state.link.status.get("homed", "none"), "none")   # a new Mega: home again
+
+    def test_disconnect_pressed_stays_disconnected(self):
+        self.state.disconnect(by_user=True)
+        time.sleep(0.5)
+        self.assertIsNone(self.state.link)
+
+    def test_connect_after_disconnect_watches_again(self):
+        self.state.disconnect(by_user=True)
+        self.state.connect()
+        old = self.state.link
+        old.alive = False
+        self.assertTrue(wait(lambda: self.state.link is not old and self.state.link is not None, 5))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

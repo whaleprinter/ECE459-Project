@@ -243,7 +243,8 @@
 #define THETA_HOME_DEG     0.0f    // theta where the home switch trips
 #define R_HOME_MM          0.0f    // r where the home switch trips
 //                                   theta (deg)  r (mm)
-const float HOME_SEEK_SPEED[2]  = {  15.0f,      10.0f };   // fast search, per second
+const float HOME_SEEK_SPEED[2]  = {   6.0f,      10.0f };   // search, per second (theta was 15: it slammed into the switch, 2026-12-03)
+const float HOME_BACKOFF_SPEED[2] = { 3.0f,       10.0f };   // back off after the first hit, per second (theta was 15)
 const float HOME_TOUCH_SPEED[2] = {   2.0f,       1.0f };   // slow second touch, per second
 const float HOME_BACKOFF[2]     = {   3.0f,       3.0f };   // back off after the fast hit
 const float HOME_PULLOFF[2]     = {   2.0f,       4.0f };   // final distance off the switch
@@ -1364,7 +1365,7 @@ void serviceHoming() {
       break;
     case H_SEEK:                         // fast hit: back off
       if (!hit) { failHome("switch not found within HOME_SEARCH"); return; }
-      homeMove(a, -s * HOME_BACKOFF[a], HOME_SEEK_SPEED[a], false, true);
+      homeMove(a, -s * HOME_BACKOFF[a], HOME_BACKOFF_SPEED[a], false, true);
       homeState = H_BACKOFF;
       break;
     case H_BACKOFF:                      // then touch it again slowly

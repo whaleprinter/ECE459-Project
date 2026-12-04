@@ -90,6 +90,7 @@ BAUD = 115200
 READY_TIMEOUT_S = 4.0        # the Mega resets when the port opens
 REPLY_TIMEOUT_S = 5.0        # longest wait for an answer while the Mega is not busy moving
 STATUS_PERIOD_S = 0.25       # how often to ask the Mega for its status ("?")
+RECONNECT_PERIOD_S = 2.0     # how often to look for the Mega again after the link is lost
 # ====================================================
 
 BAUD_CONSTANTS = {9600: termios.B9600, 57600: termios.B57600, 115200: termios.B115200}
@@ -1040,10 +1041,13 @@ CAM_RESULTS = ("correct", "rebuild", "searchable")
 
 
 class UIState:
-    def __init__(self, port, fake, cam_url):
+    def __init__(self, port, fake, cam_url, reconnect_period=RECONNECT_PERIOD_S):
         self.port_arg = port
         self.fake = fake
         self.link = None
+        self.link_lock = threading.RLock()      # connect, disconnect and the reconnect watch, one at a time
+        self.user_disconnected = False          # Disconnect was pressed: don't reconnect on our own
+        self.reconnect_period = reconnect_period
         self.runner = None
         self.jetson = JetsonStats()
         self.log_lines = []
@@ -1061,17 +1065,69 @@ class UIState:
             del self.log_lines[:-400]
 
     def connect(self, port=None):
-        if (self.runner and self.runner.running) or self.turner.running:
-            raise LinkError("stop the path or turn first")
-        self.disconnect()
-        self.link = MegaLink(port or self.port_arg, self.fake, self.log)
-        self.runner = PathRunner(self.link)
+        with self.link_lock:
+            if (self.runner and self.runner.running) or self.turner.running:
+                raise LinkError("stop the path or turn first")
+            self.disconnect(by_user=False)
+            self.link = MegaLink(port or self.port_arg, self.fake, self.log)
+            self.runner = PathRunner(self.link)
+            self.user_disconnected = False
 
-    def disconnect(self):
-        if self.link:
-            self.link.close()
-            self.link = None
-            self.log("disconnected")
+    def disconnect(self, by_user=False):
+        with self.link_lock:
+            if by_user:
+                self.user_disconnected = True
+            if self.link:
+                try:
+                    self.link.close()
+                except OSError:
+                    pass                          # the port is already gone (unplugged)
+                self.link = None
+                self.log("disconnected")
+
+    # ----- reconnecting by itself -----
+    def start_reconnect_watch(self):
+        threading.Thread(target=self._reconnect_loop, daemon=True).start()
+
+    def _reconnect_loop(self):
+        """If the Mega drops off USB (a brown-out, a loose cable), it comes
+        back as a new device, often under another name (ttyACM0 -> ttyACM1).
+        Look for it every few seconds and open it again, unless Disconnect
+        was pressed. Opening the port resets the Mega, so the arm must be
+        homed again either way."""
+        lost_since = None
+        while True:
+            time.sleep(self.reconnect_period)
+            try:
+                self._reconnect_once(lost_since)
+                link = self.link
+                if link and link.alive:
+                    if lost_since is not None:
+                        self.log("reconnected to the Mega on %s after %.0f s: home the arm before moving"
+                                 % (link.port.path, time.time() - lost_since))
+                        lost_since = None
+                elif not self.user_disconnected and lost_since is None:
+                    lost_since = time.time()
+                    self.log("the Mega is gone (unplugged or browned out?): looking for it again every %.0f s"
+                             % self.reconnect_period)
+            except Exception as e:   # never let the watch die
+                self.log("reconnect: %s" % e)
+
+    def _reconnect_once(self, lost_since):
+        with self.link_lock:
+            link = self.link
+            if self.user_disconnected or (link and link.alive):
+                return
+            if (self.runner and self.runner.running) or self.turner.running:
+                return                            # they stop by themselves once the link is gone
+            port = self.port_arg if self.port_arg and os.path.exists(self.port_arg) else None
+            if not self.fake and port is None and not find_ports():
+                return                            # nothing plugged in yet
+            try:
+                self.connect(port)
+            except LinkError as e:
+                if lost_since is None or time.time() - lost_since < self.reconnect_period * 1.5:
+                    self.log("reconnect failed: %s" % e)
 
     def need_link(self):
         if not self.link or not self.link.alive:
@@ -1202,7 +1258,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             elif self.path == "/api/disconnect":
                 sup.gate()
-                s.disconnect()
+                s.disconnect(by_user=True)
                 self._send(200, {"ok": True})
             elif self.path == "/api/command":
                 self._send(200, {"reply": s.need_idle().send(str(body["line"]).strip())})
@@ -1327,6 +1383,7 @@ def cmd_ui(port, fake, host, http_port, cam_url):
         state.connect()
     except LinkError as e:
         state.log("not connected yet: %s" % e)
+    state.start_reconnect_watch()
     servers = make_servers(host, http_port, state.log)
     if not servers:
         raise SystemExit("could not listen on any of: %s" % host)
@@ -1342,7 +1399,7 @@ def cmd_ui(port, fake, host, http_port, cam_url):
             state.runner.stop()
         if state.turner.running:
             state.turner.stop()
-        state.disconnect()
+        state.disconnect(by_user=True)   # and keep the reconnect watch from reopening it
 
 
 def main():

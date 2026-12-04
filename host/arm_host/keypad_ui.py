@@ -63,7 +63,7 @@ KEYS = {
 LEGEND = [
     ("NumLock", "", "not used"), ("/", "HELP", "this key map"), ("*", "FINISH", "hold 2 s: finish the session"),
     ("-", "TIMER", "timer on or off"),
-    ("7", "BACK", "back"), ("8", "UP", "up"), ("9", "MENU", "the menu"), ("+", "NEXT PAGE", "turn the page now"),
+    ("7", "BACK", "back"), ("8", "UP", "up"), ("9", "MENU", "the menu"), ("+", "NEXT PAGE", "turn the page now (no session: press twice)"),
     ("4", "LEFT", "less"), ("5", "OK", "select, confirm"), ("6", "RIGHT", "more"),
     ("1", "CAMERA", "live camera"), ("2", "DOWN", "down"), ("3", "TURNS", "recent turns"),
     ("Enter", "START / PAUSE", "start, pause, resume"),
@@ -74,7 +74,8 @@ TOAST_S = 4.0
 CONNECTED_S = 5.0      # a keypad heard from in this long counts as connected
 FAST_AFTER_S = 1.0     # holding an arrow this long changes page numbers by 10
 
-MENU = [("setup", "Session settings"), ("machine", "Machine: home, rest, park, motors"), ("switches", "Switch test"),
+MENU = [("setup", "Session settings"), ("machine", "Machine: home, rest, park, motors"),
+        ("turnstep", "Page turn, step by step"), ("switches", "Switch test"),
         ("diag", "Diagnostics"), ("camera", "Camera view"), ("turns", "Recent turns"), ("display", "Display"),
         ("keytest", "Key test"), ("home", "Back to status")]
 SCREENS = [m[0] for m in MENU] + ["menu"]
@@ -166,7 +167,8 @@ class KeypadUI:
 
     def _press(self, meaning, repeat, now):
         sup, s = self._sup(), self._session()
-        if self.confirm and not (meaning == "ok" and self.screen == "machine"):
+        if self.confirm and not ((meaning == "ok" and self.screen in ("machine", "turnstep")) or
+                                 (meaning == "next" and self.confirm[0] == "turn_once")):
             self.confirm = None
         if meaning == "help":
             self.help = not self.help
@@ -206,7 +208,7 @@ class KeypadUI:
             if self._state() == "paused":
                 self.toast("Paused. Press START/PAUSE to resume first.")
             elif not self._active():
-                self.toast("No session is running. Press START/PAUSE to begin one.")
+                self._turn_once(now)            # no session: one page turn by the arm, nothing captured
             else:
                 self._try(sup.next_page)
         elif meaning == "timer":
@@ -219,6 +221,16 @@ class KeypadUI:
                 self.toast("Timer %s." % ("on" if self.draft["timer_on"] else "off"))
         else:
             self._screen_key(meaning, repeat, now)
+
+    def _turn_once(self, now):
+        """NEXT PAGE with no session: the staged page turn, once, after a second press."""
+        if self.confirm and self.confirm[0] == "turn_once" and now - self.confirm[1] < CONFIRM_S:
+            self.confirm = None
+            self.toast_until = 0.0
+            self._run_job("Turn one page", "turn_once")
+            return
+        self.confirm = ("turn_once", now)
+        self.toast("Press NEXT PAGE again to turn one page now. No session is running, so nothing is captured. Keep clear.")
 
     def _play(self):
         sup, state = self._sup(), self._state()
@@ -246,6 +258,8 @@ class KeypadUI:
     def _go(self, screen):
         self.screen = screen if screen in SCREENS else "home"
         self.cursor = 0
+        if self.screen == "turnstep":      # which rows it opened with, so the cursor resets only when they change
+            self._turn_mode = "run" if self.ui.turner.running else "idle"
 
     # ----- the screens -----
     def _screen_key(self, meaning, repeat, now):
@@ -290,6 +304,9 @@ class KeypadUI:
                 self.cursor = (self.cursor + (1 if meaning == "down" else -1)) % len(rows)
             elif meaning == "ok":
                 self._machine_ok(rows[self.cursor], now)
+            return
+        if self.screen == "turnstep":
+            self._turnstep_key(meaning, now)
             return
         if self.screen == "switches" and meaning == "ok":
             if self._try(lambda: self.ui.need_link().reset_switch_test()):
@@ -371,6 +388,15 @@ class KeypadUI:
                 reply = link.send("CLEAR")
                 if reply != "ok":
                     raise RuntimeError(reply)
+            elif key == "turn_once":
+                turner = ui.turner
+                turner.start()
+                while turner.running:              # the turn runs in its own thread; report how it ended
+                    time.sleep(0.1)
+                if turner.error:
+                    raise RuntimeError("the turn did not finish: %s" % turner.error)
+                if not turner.finished:
+                    raise RuntimeError("the turn was stopped")
 
         def run():
             if self._try(act):
@@ -380,6 +406,93 @@ class KeypadUI:
         self.job_label = label
         self.job = threading.Thread(target=run, daemon=True)
         self.job.start()
+
+    # ----- the page turn, step by step -----
+    TURN_ACTIONS = [("tstart_step", "Start, one stage at a time"), ("tstart_all", "Turn without stopping")]
+    RUN_ACTIONS = [("tnext", "Run the next stage"), ("tcarry", "Run the rest without stopping"),
+                   ("tabort", "Abort: pump off, back to rest")]
+
+    def turn_rows(self):
+        """The rows of the step-by-step screen: actions, then (before a turn) every turn setting."""
+        from page_turn import PARAMS, STAGES
+        t = self.ui.turner
+        if t.running:
+            return [{"key": k, "label": l, "action": True} for k, l in self.RUN_ACTIONS]
+        names = dict(STAGES)
+        names.update({"rest": "Rest", "spine": "Spine arc", "find_spine": "Find spine", "rest_return": "Back to rest"})
+        rows = [{"key": k, "label": l, "move": True, "action": True} for k, l in self.TURN_ACTIONS]
+        for group, key, label, unit, default, low, high in PARAMS:
+            v = t.params.get(key, default)
+            text = ("On" if v else "Off") if isinstance(default, bool) else "%s %s" % (_num(v), unit)
+            rows.append({"key": key, "label": "%s: %s" % (names.get(group, group), label), "text": text.strip(),
+                         "low": low, "high": high, "unit": unit, "bool": isinstance(default, bool)})
+        return rows
+
+    def stage_list(self):
+        from page_turn import STAGES
+        t = self.ui.turner
+        keys = [k for k, _ in STAGES]
+        cur = t.stage if t.running else None
+        i = keys.index(cur) if cur in keys else -1
+        out = []
+        for n, (k, label) in enumerate(STAGES):
+            state = "done" if i >= 0 and n < i else ("next" if t.waiting else "now") if n == i else ""
+            out.append({"key": k, "label": label, "state": state})
+        return out
+
+    def _turnstep_key(self, meaning, now):
+        t, sup = self.ui.turner, self._sup()
+        rows = self.turn_rows()
+        mode = "run" if t.running else "idle"
+        if getattr(self, "_turn_mode", None) != mode:     # the rows changed under the cursor
+            self._turn_mode, self.cursor = mode, 0
+        self.cursor = min(self.cursor, len(rows) - 1)
+        if meaning in ("up", "down"):
+            self.cursor = (self.cursor + (1 if meaning == "down" else -1)) % len(rows)
+            return
+        row = rows[self.cursor]
+        if mode == "run":
+            if meaning != "ok":
+                return
+            if sup.session_active() and row["key"] != "tabort":
+                self.toast("The session runs this turn.")
+                return
+            if row["key"] == "tnext" and not t.waiting:
+                self.toast("Still moving: wait for this stage to finish.")
+                return
+            fn = {"tnext": t.step, "tcarry": t.carry_on, "tabort": t.abort}[row["key"]]
+            if self._try(fn) and row["key"] == "tabort":
+                self.toast("Aborting: pump off, r out, back to rest.")
+            return
+        if row.get("action"):
+            if meaning != "ok":
+                return
+            if not (self.confirm and self.confirm[0] == row["key"] and now - self.confirm[1] < CONFIRM_S):
+                self.confirm = (row["key"], now)
+                self.toast("Press OK again to %s. The arm moves: keep clear." % row["label"].lower())
+                return
+            self.confirm = None
+            self.toast_until = 0.0
+            if row["key"] == "tstart_all":
+                self._run_job("Turn one page", "turn_once")
+            elif self._try(self._start_stepping):
+                self._turn_mode, self.cursor = "run", 0
+                self.toast("Stepping. Press OK to run each stage.")
+            return
+        # a setting: left and right change it, OK toggles an on/off one
+        if row["bool"] and meaning in ("ok", "left", "right"):
+            self._try(t.set_params, {row["key"]: not t.params.get(row["key"])})
+        elif meaning in ("left", "right"):
+            held = now - self.arrow_down.get(meaning, now)
+            step = {"°": 0.5, "mm": 1.0, "%": 5.0, "s": 0.1}.get(row["unit"], 1.0) * (10 if held >= FAST_AFTER_S else 1)
+            v = float(t.params.get(row["key"], 0)) + (step if meaning == "right" else -step)
+            if row["low"] is not None:
+                v = max(row["low"], min(row["high"], v))
+            self._try(t.set_params, {row["key"]: round(v, 3)})
+
+    def _start_stepping(self):
+        self.ui.need_idle()                   # the same check as the main screen: stop, session, moving
+        self.ui.turner.start(step=True)
 
     # ----- what the switch test and diagnostics show -----
     def switch_rows(self):
@@ -531,6 +644,12 @@ class KeypadUI:
                 if self.draft.get("_after") != self._session().get("name"):
                     self.draft["first"], self.draft["_after"] = nxt, self._session().get("name")
 
+    def _busy_text(self):
+        if not (self.job and self.job.is_alive()):
+            return ""
+        stage = getattr(self.ui.turner, "stage", None) if self.job_label == "Turn one page" else None
+        return "%s (%s)" % (self.job_label, stage) if stage else self.job_label
+
     def connected(self):
         return time.time() - self.seen < CONNECTED_S
 
@@ -550,10 +669,14 @@ class KeypadUI:
                 "keytest": self.keytest, "theme": self.theme, "camera_home": self.camera_home,
                 "connected": self.connected(), "hints": self._hints(), "legend": LEGEND,
                 "machine": self.machine_rows() if self.screen == "machine" else [],
-                "busy": self.job_label if self.job and self.job.is_alive() else "",
+                "busy": self._busy_text(),
                 "confirm": self.confirm[0] if self.confirm and now - self.confirm[1] < CONFIRM_S else "",
                 "switches": self.switch_rows() if self.screen == "switches" else None,
                 "diag": self.diagnostics() if self.screen == "diag" else [],
+                "turnstep": {"rows": self.turn_rows(), "stages": self.stage_list(), "running": self.ui.turner.running,
+                             "waiting": self.ui.turner.waiting, "stage": self.ui.turner.stage,
+                             "error": self.ui.turner.error, "finished": self.ui.turner.finished,
+                             "touch": self.ui.turner.touch} if self.screen == "turnstep" else None,
             }
 
     def _hints(self):
@@ -581,6 +704,12 @@ class KeypadUI:
             return [("8 2", "Choose"), ("5", "Do it (moves: twice)"), ("7", "Back"), ("0", "Stop")]
         if self.screen == "switches":
             return [("5", "Clear the counts"), ("7", "Back"), ("0", "Stop")]
+        if self.screen == "turnstep":
+            if self.ui.turner.running:
+                return [("8 2", "Choose"), ("5", "Do it"), ("0", "Stop")]
+            if self.confirm and time.time() - self.confirm[1] < CONFIRM_S:
+                return [("5", "Again: start"), ("7", "Cancel"), ("0", "Stop")]
+            return [("8 2", "Row"), ("4 6", "Change"), ("5", "Start (twice)"), ("7", "Back"), ("0", "Stop")]
         if self.screen == "diag":
             return [("8 2", "Scroll"), ("7", "Back"), ("0", "Stop")]
         if self.screen in ("camera", "turns"):
@@ -589,7 +718,9 @@ class KeypadUI:
             return [("+", "Next page"), ("Enter", "Pause"), ("-", "Timer"), ("0", "Stop")]
         if state == "paused":
             return [("Enter", "Resume"), ("*", "Hold: finish"), ("9", "Menu"), ("0", "Stop")]
-        return [("Enter", "Start"), ("9", "Menu"), ("1", "Camera"), ("/", "Help")]
+        if self.confirm and self.confirm[0] == "turn_once" and time.time() - self.confirm[1] < CONFIRM_S:
+            return [("+", "Again: turn one page"), ("0", "Stop")]
+        return [("Enter", "Start"), ("+", "Turn one page"), ("9", "Menu"), ("1", "Camera"), ("/", "Help")]
 
 
 def _label(meaning):
@@ -598,6 +729,11 @@ def _label(meaning):
                      "*": "KPASTERISK", "/": "KPSLASH"}.get(key, "KP" + key)) == meaning:
             return label
     return meaning or ""
+
+
+def _num(v):
+    v = float(v)
+    return ("%d" % v) if v == int(v) else ("%.1f" % v if abs(v * 10 - round(v * 10)) < 1e-6 else "%.2f" % v)
 
 
 def _sentence(text):

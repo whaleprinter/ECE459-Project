@@ -40,7 +40,8 @@ class Rig(unittest.TestCase):
         self.ui.log = lambda m: None
         self.ui.connect()
         self.ui.sup.settle_s = 0.05
-        # hand mode, whatever turn_params.json next to the app says (and nothing is saved)
+        # hand mode, whatever turn_params.json next to the app says, and any save goes to a scratch file
+        self.ui.turner.path = os.path.join(tempfile.mkdtemp(), "turn_params.json")
         self.ui.turner.params = dict(self.ui.turner.params, use_in_session=False)
         self.ui.link.tune({"theta_speed": 300, "theta_start": 300, "r_speed": 300, "r_start": 300})
         self.ui.link.set_homed(10.0, 4.0)
@@ -323,6 +324,109 @@ class Machine(Rig):
         self.assertTrue(self.sup.latched)
         self.assertTrue(wait(lambda: not self.kp.job.is_alive(), 10))
         self.assertNotEqual(self.ui.link.status.get("homed"), "theta,r")
+
+
+class TurnOnce(Rig):
+    def setUp(self):
+        super().setUp()
+        from test_supervisor import FAST_TURN
+        # set, not saved: turn_params.json next to the app stays as it is
+        self.ui.turner.params = dict(self.ui.turner.params, use_in_session=False, **FAST_TURN)
+
+    def test_needs_two_presses(self):
+        self.press("KPPLUS")
+        time.sleep(0.3)
+        self.assertFalse(self.ui.turner.running or self.ui.turner.finished, "one press must not turn")
+        self.assertIn(("+", "Again: turn one page"), self.kp.snapshot()["hints"])
+        self.press("KPPLUS")
+        self.assertTrue(wait(lambda: self.ui.turner.finished, 30), self.kp.snapshot()["toast"])
+        self.assertTrue(wait(lambda: "Turn one page: done" in self.kp.snapshot()["toast"]))
+        self.assertEqual(self.cam.sheets, [], "no session: nothing is captured")
+
+    def test_second_press_too_late(self):
+        self.press("KPPLUS")
+        self.kp.confirm = ("turn_once", time.time() - 5)
+        self.press("KPPLUS")
+        time.sleep(0.3)
+        self.assertIsNone(self.kp.job)
+
+    def test_stop_stops_the_turn(self):
+        self.press("KPPLUS", "KPPLUS")
+        self.assertTrue(wait(lambda: self.ui.turner.running, 5))
+        self.press("KP0")
+        self.assertTrue(self.sup.latched)
+        self.assertTrue(wait(lambda: not self.kp.job.is_alive(), 15))
+        self.assertFalse(self.ui.turner.finished)
+        self.assertIn("stopped", self.kp.snapshot()["toast"].lower())
+
+
+class TurnStep(TurnOnce):
+    def open(self):
+        self.kp._go("turnstep")
+
+    def rows(self):
+        return [r["key"] for r in self.kp.turn_rows()]
+
+    def test_start_needs_two_oks_then_waits_each_stage(self):
+        self.open()
+        self.press("KP5")
+        time.sleep(0.3)
+        self.assertFalse(self.ui.turner.running, "one OK must not move the arm")
+        self.press("KP5")
+        t = self.ui.turner
+        self.assertTrue(wait(lambda: t.waiting and t.stage == "lift", 5))
+        self.assertEqual(self.rows(), ["tnext", "tcarry", "tabort"])
+        self.press("KP5")                          # run the lift
+        self.assertTrue(wait(lambda: t.waiting and t.stage == "approach", 10))
+        stages = self.kp.snapshot()["turnstep"]["stages"]
+        self.assertEqual((stages[0]["state"], stages[1]["state"]), ("done", "next"))
+        self.press("KP2", "KP5")                   # run the rest
+        self.assertTrue(wait(lambda: t.finished, 30), t.error)
+
+    def test_abort_goes_back_to_rest(self):
+        self.open()
+        self.press("KP5", "KP5")
+        t = self.ui.turner
+        self.assertTrue(wait(lambda: t.waiting, 5))
+        self.press("KP2", "KP2", "KP5")            # Abort
+        self.assertTrue(wait(lambda: not t.running, 15))
+        self.assertFalse(t.finished)
+        self.assertEqual(t.error, "aborted")
+
+    def test_change_a_setting(self):
+        self.open()
+        self.kp.cursor = self.rows().index("lift_speed")
+        before = self.ui.turner.params["lift_speed"]
+        self.press("KP6")
+        self.assertEqual(self.ui.turner.params["lift_speed"], before + 5)
+        with open(self.ui.turner.path) as f:
+            self.assertEqual(json.load(f)["lift_speed"], before + 5, "saved")
+        self.kp.cursor = self.rows().index("lift_speed")
+        for _ in range(40):
+            self.press("KP6")
+        self.assertEqual(self.ui.turner.params["lift_speed"], 100, "kept within its limit")
+        self.kp.cursor = self.rows().index("arc_sweep")
+        was = self.ui.turner.params["arc_sweep"]
+        self.press("KP5")
+        self.assertEqual(self.ui.turner.params["arc_sweep"], not was)
+
+    def test_nothing_starts_while_stopped(self):
+        self.press("KP0")
+        self.open()
+        self.press("KP5", "KP5")
+        time.sleep(0.3)
+        self.assertFalse(self.ui.turner.running)
+
+    def test_stop_stops_a_stepped_turn(self):
+        self.open()
+        self.press("KP5", "KP5")
+        t = self.ui.turner
+        self.assertTrue(wait(lambda: t.waiting, 5))
+        self.press("KP5")
+        self.press("KP0")
+        self.assertTrue(wait(lambda: not t.running, 10))
+        self.assertFalse(t.finished)
+        self.assertTrue(self.sup.latched)
 
 
 class Looking(Rig):

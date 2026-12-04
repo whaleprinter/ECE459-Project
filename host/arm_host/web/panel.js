@@ -64,6 +64,30 @@ function renderMachine(kp) {
   [...$("machList").children].forEach((li, i) => li.classList.toggle("armed", kp.machine[i] && kp.machine[i].key === kp.confirm));
 }
 
+// Up to 'n' rows around the cursor, for lists longer than the screen
+function windowed(rows, cursor, n) {
+  const start = Math.max(0, Math.min(cursor - Math.floor(n / 2), rows.length - n));
+  return { rows: rows.slice(start, start + n), cursor: cursor - start, more: start + n < rows.length, before: start > 0 };
+}
+
+function renderTurnStep(kp) {
+  const ts = kp.turnstep || { rows: [], stages: [], running: false };
+  const running = ts.running;
+  $("tsHead").textContent = running ? (ts.waiting ? "Waiting. Press OK for the next stage." : "Running a stage.") : "Page turn, step by step";
+  $("tsSub").textContent = running
+    ? (ts.touch ? `Touched the page at θ ${ts.touch[0].toFixed(1)}°, r ${ts.touch[1].toFixed(1)} mm. ` : "") + "STOP (0) stops the arm at once."
+    : ts.error ? `Last turn: ${ts.error}. Change a setting below, then start again.`
+    : ts.finished ? "Last turn finished. Change a setting below, or start again."
+    : "Start a turn that waits before each stage, or change a setting first. Settings save as you change them.";
+  const st = $("tsStages");
+  st.hidden = !running;
+  if (running) fill(st, ts.stages.map(s => el("li", "stage-" + (s.state || "todo"), (s.state === "done" ? "✓ " : s.state === "next" ? "› " : s.state === "now" ? "▸ " : "  ") + s.label)));
+  const w = windowed(ts.rows, kp.cursor, running ? 3 : 9);
+  listRows($("tsList"), w.rows.map(r => ({ label: r.label + (r.key === kp.confirm ? "  (press OK again)" : ""), text: r.text, action: r.action })), w.cursor);
+  [...$("tsList").children].forEach((li, i) => li.classList.toggle("armed", w.rows[i] && w.rows[i].key === kp.confirm));
+  if (w.more) $("tsList").appendChild(el("li", "panel-more", "More below: press 2"));
+}
+
 function renderSwitches(kp) {
   const sw = kp.switches || { rows: [], live: false, connected: false };
   const passed = sw.rows.filter(r => r.pass).length;
@@ -156,6 +180,7 @@ function render() {
   if (kp.screen === "turns") renderTurns(s, kp);
   if (kp.screen === "machine") renderMachine(kp);
   if (kp.screen === "switches") renderSwitches(kp);
+  if (kp.screen === "turnstep") renderTurnStep(kp);
   if (kp.screen === "diag") renderDiag(kp);
   if (kp.screen === "keytest") renderKeytest(kp);
   if (kp.screen === "camera") $("camHead").textContent = s.left === null ? "Camera" : `Camera, pages ${s.left} and ${s.left + 1}`;

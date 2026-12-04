@@ -83,7 +83,7 @@ The HDMI screen on the Jetson shows the keypad panel (http://127.0.0.1:8000/pane
 | 0 (wide) | STOP | Emergency stop, one press, from any screen |
 | . | RELEASE | Hold 2 s to release the stop |
 | Enter (tall) | START / PAUSE | Start (opens the session settings first, press it again to start), pause, resume |
-| + (tall) | NEXT PAGE | Turn the page now |
+| + (tall) | NEXT PAGE | Turn the page now. With no session running, press it twice to turn one page by the arm (nothing is captured) |
 | − | TIMER | Timer on or off |
 | * | FINISH | Hold 2 s to finish the session |
 | / | HELP | The key map, on screen |
@@ -98,6 +98,7 @@ The bar along the bottom of the screen always shows the keys that do something r
 
 - **Session settings:** starting page, last page, seconds a page, sheets each turn, timer; while paused also sheets turned by hand.
 - **Machine:** home both axes, r only or θ only (the motors are switched on first), go to rest, park then motors off, motors on or off, clear the alarm. Anything that moves the arm, or turns the motors off (the arm may drop), takes OK twice: the first OK says what will happen, the second within 4 s does it, and any other key cancels. A move runs in the background with a line saying so; STOP (0) stops it. Each action goes through the same check as the main screen's buttons, so it is refused while the stop is on, a session runs or the arm is moving.
+- **Page turn, step by step:** before a turn, start one that waits before each of its nine stages (lift, over to the search start, search down for the page, bulge, pump on, sweep, pump off, r out, down to rest), or turn without stopping; both take OK twice. Below them is every page-turn setting, grouped by stage: left and right change it (holding moves faster), OK flips an on/off one, and each change saves at once, as on the main screen's Turn page. During a turn: the stages, marked done, running or next, and three actions: run the next stage, run the rest without stopping, or abort (pump off, r out, back to rest). STOP (0) stops it at once.
 - **Switch test:** each switch's connector and pin, whether it is pressed now, and how many times it was tapped; a switch passes once it has been pressed and released. Nothing moves. OK clears the counts.
 - **Diagnostics:** the link to the Mega (port, state, position, motors, pump, alarm, switches, replies, firmware, last event), the session, the camera, the keypad, the Jetson's health and the last log lines. Up and down scroll.
 - **Camera, Recent turns, Display** (light or dark, camera on the status screen) and **Key test** (press a key to see its name and job; BACK leaves, STOP still stops). Three things cover the screen when they happen, in this order: the stop, the position check after a stop mid-move (press OK if the readout matches the arm), and a question from the session (up and down to choose, OK to answer).

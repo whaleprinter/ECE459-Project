@@ -555,25 +555,84 @@ def crop_pages(img, det, trim=0.01):
     return spread, [spread[:, :max(1, gx - pad)], spread[:, min(w - 1, gx + pad):]]
 
 
-def draw(img, det, extra_lines=()):
-    """The detection over the frame, at work size."""
+def _grow(img, quad, left, right, top, bottom):
+    """Rectify `quad` with its rectangle grown by these pixel margins (in the
+    rectified frame), following the page's perspective out past its edges."""
+    q = np.asarray(quad, np.float32)
+    w, h = rect_size(q)
+    dst = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], np.float32)
+    Minv = cv2.getPerspectiveTransform(dst, q)
+    big = np.array([[-left, -top], [w - 1 + right, -top], [w - 1 + right, h - 1 + bottom],
+                    [-left, h - 1 + bottom]], np.float32)
+    q2 = cv2.perspectiveTransform(big.reshape(-1, 1, 2), Minv).reshape(-1, 2)
+    return rectify(img, q2, (int(round(w + left + right)), int(round(h + top + bottom))))
+
+
+READ_OUT = 0.06   # page-number crops reach this far (of the page width) past the outer edge
+READ_VERT = 0.05  # and this far (of the page height) past the top and bottom edges
+
+
+def reading_pages(img, det):
+    """Page crops for reading the page numbers: each page grown past its top,
+    bottom and outer edges. A running head or folio sits right at the edge of
+    the page, often outside the body text column, and the fitted edge can land
+    inside it; a number cut by the crop is lost. Both pages of a spread are
+    the same width, so a page fitted narrower than the other is also widened
+    outward to match. The PDF still uses crop_pages."""
+    if det.get("pages"):
+        quads = [np.float32(q) for q in det["pages"]]
+        widths = [rect_size(q)[0] for q in quads]
+        wmax = max(widths)
+        out = []
+        for q, w, side in zip(quads, widths, ("left", "right")):
+            h = rect_size(q)[1]
+            grow = (wmax - w) + READ_OUT * wmax
+            l, r = (grow, 0) if side == "left" else (0, grow)
+            out.append(_grow(img, q, l, r, READ_VERT * h, READ_VERT * h))
+        return out
+    q = np.float32(det["page_quad"])
+    w, h = rect_size(q)
+    gx = det.get("gutter_x")
+    ox, oy = READ_OUT * (w / 2.0 if gx is not None else w), READ_VERT * h
+    spread = _grow(img, q, ox, ox, oy, oy)
+    if gx is None:
+        return [spread]
+    g = int(round(gx + ox))
+    pad = int(0.01 * w)
+    return [spread[:, :max(1, g - pad)], spread[:, min(spread.shape[1] - 1, g + pad):]]
+
+
+def draw(img, det, extra_lines=(), rotate=False):
+    """The detection over the frame, at work size. rotate: turn the picture
+    180 degrees (the camera looks at the book from the far side), with the
+    overlay moved along and its labels kept upright."""
     view, (sx, sy) = work_image(img)
     if (sx, sy) != (1.0, 1.0):
         det = scale_det(det, 1.0 / sx, 1.0 / sy)
     else:
         view = img.copy()
+    h, w = view.shape[:2]
+    if rotate:
+        view = cv2.rotate(view, cv2.ROTATE_180)
+
+    def pts(q):
+        q = np.float32(q).reshape(-1, 2)
+        if rotate:
+            q = np.float32([w - 1, h - 1]) - q
+        return np.int32(q)
+
     if det.get("book_quad"):
-        cv2.polylines(view, [np.int32(det["book_quad"]).reshape(-1, 1, 2)], True, (255, 128, 0), 2)
+        cv2.polylines(view, [pts(det["book_quad"]).reshape(-1, 1, 2)], True, (255, 128, 0), 2)
     if det.get("page_quad"):
-        q = np.int32(det["page_quad"])
+        q = pts(det["page_quad"])
         cv2.polylines(view, [q.reshape(-1, 1, 2)], True, (0, 220, 0) if det["ok"] else (0, 160, 255), 3)
         for name, (x, y) in zip(CORNER_NAMES, q):
             cv2.circle(view, (int(x), int(y)), 7, (0, 0, 255), -1)
             cv2.putText(view, name, (int(x) + 8, int(y) - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
     for q in det.get("pages") or ():
-        cv2.polylines(view, [np.int32(q).reshape(-1, 1, 2)], True, (0, 220, 0) if det["ok"] else (0, 160, 255), 2)
+        cv2.polylines(view, [pts(q).reshape(-1, 1, 2)], True, (0, 220, 0) if det["ok"] else (0, 160, 255), 2)
     if det.get("gutter"):
-        (x0, y0), (x1, y1) = det["gutter"]
+        (x0, y0), (x1, y1) = pts(det["gutter"])
         cv2.line(view, (int(x0), int(y0)), (int(x1), int(y1)), (0, 0, 255), 2)
     lines = ["book: ok" if det["ok"] else "book: " + det["reason"]] + list(extra_lines)
     for i, s in enumerate(lines):

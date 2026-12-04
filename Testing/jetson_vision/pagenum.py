@@ -4,8 +4,14 @@ For each rectified page:
   1. Flatten the lighting and find text lines (connected ink, joined across
      word gaps but not across the wide gap between a running head and its
      page number).
-  2. Candidates are the outermost lines: the top two and bottom two rows, plus
-     short lines in the outer side margins.
+  2. Candidates are the outermost lines: the top three and bottom three rows.
+     Page numbers sit in the running head or the footer, so which band a book
+     uses is not assumed: both are read, the spread is decoded from whichever
+     gives a consistent pair, and the session learns the band (PositionPrior).
+     The crops reach past the fitted page edges (book.reading_pages), which
+     can add a row of cradle or page-stack clutter outside the page: hence
+     three rows, not two. Numbers in the side margins (problem and section
+     references in textbooks) are not page numbers and are not read.
   3. All candidates of both pages are upscaled to ~30 px letters and stacked
      into ONE image for a single Tesseract call (each call costs ~0.9 s on the
      Nano, mostly loading the model). Tesseract 4.0-beta ignores digit
@@ -94,11 +100,15 @@ def int_to_roman(n):
 
 def parse_numeral(text):
     """-> (value, style, quality) or None. style 'D' arabic, 'r' roman."""
+    t = text.strip()
+    # "(38)", "[12]" are references and "21." numbers a list item: not page numbers
+    if any(c in t for c in "()[]{}") or re.match(r"^\d+[.:]$", t):
+        return None
     core = text.strip(_STRIP)
     if not core or len(core) > 6:
         return None
     if core.isdigit():
-        return int(core), "D", 1.0
+        return (int(core), "D", 1.0) if int(core) > 0 else None
     if core in ("l", "I", "|"):
         return 1, "D", 0.4
     if re.match(r"^[ivxlc]+$", core):
@@ -107,7 +117,7 @@ def parse_numeral(text):
             return v, "r", 0.8
     if len(core) <= 4 and any(c.isdigit() for c in core):
         fixed = core.translate(_DIGIT_FIX)
-        if fixed.isdigit():
+        if fixed.isdigit() and int(fixed) > 0:
             return int(fixed), "D", 0.6
     return None
 
@@ -128,6 +138,21 @@ def flatten(gray):
     bg = cv2.GaussianBlur(bg, (k, k), 0)
     out = gray.astype(np.float32) * 255.0 / np.maximum(bg.astype(np.float32), 1.0)
     return np.clip(out, 0, 255).astype(np.uint8)
+
+
+BINARIZE = os.environ.get("PN_BINARIZE", "otsu")
+
+
+def _binarize(big):
+    """The upscaled crop as Tesseract gets it."""
+    if BINARIZE == "gray":  # stretched, not thresholded: blurred digits keep their holes
+        lo = float(np.percentile(big, 1))
+        return np.clip((big.astype(np.float32) - lo) * 255.0 / max(255.0 - lo, 1.0), 0, 255).astype(np.uint8)
+    if BINARIZE == "mid":  # halfway between the darkest ink and the paper
+        lo = float(np.percentile(big, 1))
+        return np.where(big < (lo + 255.0) / 2.0, 0, 255).astype(np.uint8)
+    _, out = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return out
 
 
 def text_lines(flat):
@@ -158,7 +183,10 @@ def text_lines(flat):
     lines = []
     for i in range(1, n):
         x, y, lw, lh, _ = stats[i]
-        if 0.4 * ch <= lh <= 5 * ch:
+        # Below 0.6 ch it is a rule or a shadow line, not letters (digits are
+        # cap height); mostly solid ink is a blob (a screw, a corner, a dark
+        # gap past the page), not text.
+        if 0.6 * ch <= lh <= 5 * ch and (ink[y:y + lh, x:x + lw] > 0).mean() < 0.55:
             lines.append([int(x), int(y), int(lw), int(lh)])
     return lines, ch
 
@@ -175,7 +203,8 @@ def _rows(lines):
     return rows
 
 
-def margin_candidates(lines, ch, shape, n_rows=2):
+def margin_candidates(lines, ch, shape, n_rows=3):
+    """The lines of the top and bottom rows: where page numbers are printed."""
     h, w = shape
     rows = _rows(lines)
     cands = []
@@ -185,13 +214,6 @@ def margin_candidates(lines, ch, shape, n_rows=2):
     for r in rows[-n_rows:]:
         if r["cy"] > 0.7 * h:
             cands += [(b, "bottom") for b in r["boxes"]]
-    taken = set(tuple(b) for b, _ in cands)
-    for b in lines:
-        x, y, bw, bh = b
-        if tuple(b) in taken or bw > 6 * ch:
-            continue
-        if x + bw < 0.18 * w or x > 0.82 * w:
-            cands.append((b, "side"))
     return cands
 
 
@@ -316,7 +338,7 @@ def read_spread(pages, sides=("left", "right"), prior=None, expected_left=None, 
                 for fct in factors:
                     s = float(np.clip(base * fct, 1.0, 12.0))
                     big = cv2.resize(crop, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
-                    _, big = cv2.threshold(big, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                    big = _binarize(big)
                     canvas_parts.append(big)
                     slots.append({"page": pi, "side": side, "zone": zone, "box": pbox, "piece": piece,
                                   "group": group, "origin": (x0, y0), "scale": s, "ch": ch,

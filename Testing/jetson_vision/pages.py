@@ -166,12 +166,27 @@ def _scan(gray, texture, ink, start, stop, fixed, along_x):
     ref = np.median(vals[:16][clear])
     noise = max(2.0, np.median(tex[:16][clear]))
     bad = ((vals < ref - max(14.0, 0.12 * ref)) | (tex > max(6.0, 3.5 * noise))) & ~on
-    # the edge is the first run of 3 bad pixels (one bad pixel is noise)
+    # the edge is the first run of 3 bad pixels (one bad pixel is noise)...
     run = np.convolve(bad.astype(np.int8), np.ones(3, np.int8), "valid")
-    hit = np.where(run >= 3)[0]
-    if not len(hit):
-        return None
-    return float(idx[hit[0]])
+    # ...unless it is a printed rule (a column line, the rule under a running
+    # head): a thin dark stroke with clean margin-bright paper beyond it. Past
+    # a real edge come the page stack's stripes, the cover or shadow.
+    thin = max(6, int(0.012 * size))
+    beyond = max(16, int(0.03 * size))
+    i = 0
+    while True:
+        hit = np.where(run[i:] >= 3)[0]
+        if not len(hit):
+            return None
+        a = i + hit[0]
+        b = a
+        while b < len(bad) and bad[b]:
+            b += 1
+        after = bad[b:b + beyond]
+        if b - a <= thin and len(after) == beyond and after.mean() < 0.05:
+            i = b
+            continue
+        return float(idx[a])
 
 
 def _edge(gray, tex, ink, block, side, inner_from=None, guard=6):

@@ -83,7 +83,7 @@ class Session:
         spread, pages = book.crop_pages(frame, det)
         sides = ("left", "right") if len(pages) == 2 else ("single",)
         expected = self.tracker.expected_left(expected_sheets)
-        reading = pagenum.read_spread(pages, sides, self.prior.as_prior(), expected, knn=self.knn,
+        reading = pagenum.read_spread(book.reading_pages(frame, det), sides, self.prior.as_prior(), expected, knn=self.knn,
                                       cold=expected is None)
         ev = self.tracker.update(reading, expected_sheets)
         if ev["kind"] == "ok" and ev.get("left_now") is not None:

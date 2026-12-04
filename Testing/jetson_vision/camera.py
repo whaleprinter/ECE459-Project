@@ -270,13 +270,17 @@ class Camera:
     def focus_sweep(self, region=None, log=None):
         """Sets the sharpest focus for what is in `region` (x, y, w, h in work
         pixels, e.g. the book; default: the middle of the frame) and returns
-        it. Coarse steps over the near range, then fine ones (~10 s)."""
+        it. `region` can also be a list of rectangles at different depths (the
+        top and bottom edges of a curved spread): then the focus is the one
+        that keeps the worst of them closest to its own best. Coarse steps
+        over the near range, then fine ones (~10 s)."""
         if not self.ctl.has("focus"):
             return None
         W, H = self.size
         sx, sy = W / float(WORK[0]), H / float(WORK[1])
-        x, y, w, h = region or (WORK[0] // 4, WORK[1] // 4, WORK[0] // 2, WORK[1] // 2)
-        x0, y0, x1, y1 = int(x * sx), int(y * sy), int((x + w) * sx), int((y + h) * sy)
+        regions = region if isinstance(region, list) else [region or (WORK[0] // 4, WORK[1] // 4,
+                                                                      WORK[0] // 2, WORK[1] // 2)]
+        boxes = [(int(x * sx), int(y * sy), int((x + w) * sx), int((y + h) * sy)) for x, y, w, h in regions]
         r = self.ctl.range("focus")
         seen = {}
 
@@ -286,22 +290,25 @@ class Camera:
                 self.ctl.set("focus", f)
                 for _ in range(3):  # the lens takes a few frames to move
                     self.grab()
-                g = cv2.cvtColor(self.full(), cv2.COLOR_BGR2GRAY)[y0:y1, x0:x1]
-                seen[f] = sharpness(g[::2, ::2])
+                g = cv2.cvtColor(self.full(), cv2.COLOR_BGR2GRAY)
+                seen[f] = [sharpness(g[y0:y1:2, x0:x1:2]) for x0, y0, x1, y1 in boxes]
                 if log:
-                    log("  focus %4d  sharpness %.1f" % (f, seen[f]))
-            return seen[f]
+                    log("  focus %4d  sharpness %s" % (f, " ".join("%.0f" % v for v in seen[f])))
+
+        def best():
+            top = [max(v[i] for v in seen.values()) or 1.0 for i in range(len(boxes))]
+            return max(seen, key=lambda f: min(v / t for v, t in zip(seen[f], top)))
 
         for f in range(1, 400, 32):   # past ~300 the lens focuses far away
             at(f)
-        best = max(seen, key=seen.get)
-        for f in range(best - 28, best + 29, 7):
+        b = best()
+        for f in range(b - 28, b + 29, 7):
             at(f)
-        best = max(seen, key=seen.get)
-        self.ctl.set("focus", best)
+        b = best()
+        self.ctl.set("focus", b)
         for _ in range(3):
             self.grab()
-        return best
+        return b
 
     # ------------------------------------------------------------ frames
 

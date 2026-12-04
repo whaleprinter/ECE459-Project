@@ -44,6 +44,10 @@ from session import Session  # noqa: E402
 CALIB_PATH = os.path.join(HERE, "calib", "calib.json")
 SESSIONS = os.path.join(HERE, "sessions")
 OUT = os.path.join(HERE, "out")
+# The camera looks at the book from the far side of the cradle: the live view
+# (/view.jpg, /raw.jpg) is turned 180 degrees so the page reads right side up.
+# /full.jpg and everything saved stay as the sensor sees them.
+VIEW_ROTATE = True
 
 
 def _print(obj):
@@ -87,8 +91,17 @@ def lock_for_book(cam, calib, log=None):
     det = book.detect(cam.still(), {k: v for k, v in calib.items() if k not in ("book", "roi", "paper", "background")})
     region = None
     if det.get("page_quad"):
-        x, y, w, h = cv2.boundingRect(np.array(det["page_quad"], np.float32))
-        region = (x + w // 8, y + h // 8, 3 * w // 4, 3 * h // 4)  # the text, not the page edges
+        # Page numbers are printed at the top or the bottom edge, and a curved
+        # spread puts those edges at other depths than its middle: focus for
+        # the worst of the bands along the top and bottom of each page.
+        # (cam.still() is a work-size frame: the detection is in work pixels)
+        region = []
+        for q in det.get("pages") or [det["page_quad"]]:
+            q = np.float32(q)
+            for a, b in ((0.0, 0.12), (0.88, 1.0)):
+                band = [q[0] + a * (q[3] - q[0]), q[1] + a * (q[2] - q[1]),
+                        q[1] + b * (q[2] - q[1]), q[0] + b * (q[3] - q[0])]
+                region.append(cv2.boundingRect(np.float32(band)))
     cam.focus_sweep(region, log=log)
     return cam.settings()
 
@@ -184,13 +197,18 @@ def read_now(img, calib, expected=None):
     det = book.detect(img, calib)
     if not det["ok"]:
         return {"result": "no book: " + det["reason"]}
-    _, pages = book.crop_pages(img, det)
+    pages = book.reading_pages(img, det)
     sides = ("left", "right") if len(pages) == 2 else ("single",)
     t = time.time()
     import digits
     r = pagenum.read_spread(pages, sides, expected_left=expected, knn=digits.DigitKNN(calib.get("_dir", ".")),
                             cold=expected is None)
     r.pop("_glyphs", None)
+    if expected is None and r.get("left") is not None:
+        # a page read on a cold read heads the guesses (whole-number matching
+        # alone can rank a near neighbour, 362 for 352, above it)
+        rest = [g for g in r.get("guesses") or [] if g["left"] != r["left"]]
+        r["guesses"] = [{"left": r["left"], "score": r.get("confidence"), "src": "read"}] + rest[:4]
     guesses = [g["left"] for g in r.get("guesses", [])]
     if r.get("left") is not None:
         text = "pages %s / %s (%s / %s)" % (r["left"], r["right"], r["left_src"], r["right_src"])
@@ -325,7 +343,9 @@ def serve(args):
                                   flip=body.get("flip"))
         if name == "read":
             s = session()
-            expected = body.get("expected") or (s.tracker.s["last"] if s else None)
+            # cold: no expected page (a new session that wasn't told where it starts),
+            # rather than borrowing the last session's page
+            expected = None if body.get("cold") else body.get("expected") or (s.tracker.s["last"] if s else None)
             return read_now(still(), calib, expected)
         if name == "tune":
             return tune_camera(cam, calib, full=bool(body.get("full")), apply=body.get("apply", True) is not False,
@@ -376,7 +396,10 @@ def serve(args):
                     img = view_frame()
                 if path == "/view.jpg":
                     det = book.detect(img, _calib())
-                    img = book.draw(img, det, ["mean %.0f" % img.mean()] + ([latest["error"]] if latest.get("error") else []))
+                    img = book.draw(img, det, ["mean %.0f" % img.mean()] + ([latest["error"]] if latest.get("error") else []),
+                                    rotate=VIEW_ROTATE)
+                elif path == "/raw.jpg" and VIEW_ROTATE:
+                    img = cv2.rotate(img, cv2.ROTATE_180)
                 q = 92 if path == "/full.jpg" else 75
                 return self._send(200, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, q])[1].tobytes(),
                                   "image/jpeg")
@@ -440,11 +463,12 @@ def selftest(args):
     out = args.out or os.path.join("/tmp", "vision_selftest")
     os.makedirs(out, exist_ok=True)
     # (book style, first left page, upside down?, drop numbers on chapter pages?)
+    # Numbers are read in the top and bottom bands only, so no side-margin style.
     # Fonts: book 0 is in the digit reader's training fonts, the others are not.
     books = [("bottom-outer", 46, False, False, "liberation/LiberationSerif-Regular.ttf"),
              ("top-outer", 120, True, False, "lyx/cmr10.ttf"),
              ("bottom-center", 8, False, True, "tlwg/Norasi.ttf"),
-             ("side-outer", 300, False, False, "tlwg/Kinnari.ttf"),
+             ("bottom-outer", 300, True, False, "tlwg/Kinnari.ttf"),  # upside down, footer: like the cradle
              ("top-center", 18, False, False, "tlwg/Laksaman.ttf")]
     # (sheets actually turned, sheets the arm meant to turn, chapter opener on the left?)
     plan = [(0, 0, False), (1, 1, False), (1, 1, True), (3, 1, False), (0, 1, False), (1, 1, False)]

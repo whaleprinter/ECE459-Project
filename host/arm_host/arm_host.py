@@ -68,7 +68,7 @@ except ImportError:   # pragma: no cover
 TUNE_KEYS = ["theta_speed", "r_speed", "theta_accel", "r_accel", "theta_start", "r_start", "theta_jump", "r_jump"]
 
 DEFAULT_CONFIG = {
-    "theta_min": 2.0, "theta_max": 140.0, "r_min": 4.0, "r_max": 144.59,
+    "theta_min": 2.0, "theta_max": 140.0, "r_min": 4.0, "r_max": 193.5,
     "theta_speed": 30.0, "r_speed": 40.0, "theta_accel": 60.0, "r_accel": 150.0,
     "theta_start": 3.0, "r_start": 2.0, "theta_jump": 4.0, "r_jump": 8.0,
     "theta_steps_per_deg": 65.096, "r_steps_per_mm": 200.0,

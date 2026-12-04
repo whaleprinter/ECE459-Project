@@ -31,9 +31,9 @@ Opening the serial port resets the Mega, which then knows no positions: every mo
 **Without the limit switches** (taken out, for example): unplugged normally closed switches read as pressed, so homing and every θ move would stop with an alarm (the Mega's startup says when both θ switches read pressed). On the page:
 1. "Switches off" (two clicks): the Mega ignores the switches until it resets. Home θ is refused while they are off.
 2. Place the arm by hand, type where it is in the Override θ and r boxes, and "Set as homed" (two clicks). Nothing moves; both axes count as homed at that pose.
-Nothing stops θ or r at their ends while the switches are off: the soft limits (θ 2 to the θ max, r 4 to 144.59) are all that's left, and they are only right if the pose you typed is. "Switches on" (one click), or a reset, turns them back on.
+Nothing stops θ or r at their ends while the switches are off: the soft limits (θ 2 to the θ max, r 4 to 193.5) are all that's left, and they are only right if the pose you typed is. "Switches on" (one click), or a reset, turns them back on.
 
-r is measured from where the r min switch trips (the inner end of the slide). It has no switch at the outer end: only the soft maximum, 144.59 mm, stops it there, and that number was measured before r had a switch, so check it.
+r is measured from where the r min switch trips (the inner end of the slide). It has no switch at the outer end: only the soft maximum, 193.5 mm, stops it there. It was measured from the r min switch on 2026-12-04, after the arm was extended about 50 mm.
 
 **Switch test** (Arm view): tap each switch by hand. The table shows what each input reads now and counts the taps; a switch passes once it has been seen pressed and released. Nothing moves, and it works with the switches off. The touch switch on the boom is listed too; the firmware only reports it for now.
 

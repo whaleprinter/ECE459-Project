@@ -239,7 +239,7 @@ With the switches off, only the soft limits protect θ and r, and they are only 
 
 ### Tuning
 
-Current limits: θ 2 to 140°, r 0 to 144.59 mm. Top speeds: 30°/s and 40 mm/s. If θ stalls, lower its accel and corner values under **Tuning** and press **Save**. Values are saved on the Mega. **Code values** goes back to the defaults.
+Current limits: θ 2 to 140°, r 4 to 193.5 mm. Top speeds: 30°/s and 40 mm/s. If θ stalls, lower its accel and corner values under **Tuning** and press **Save**. Values are saved on the Mega. **Code values** goes back to the defaults.
 
 ---
 

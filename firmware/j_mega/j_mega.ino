@@ -222,7 +222,7 @@
 #define TEMP_THETA_MIN_DEG 2.0f     // the pull-off point after homing, just off the switch
 #define TEMP_THETA_MAX_DEG 140.0f   // past 140 the theta gears skip when lifting the arm (2026-10-28; the switch was at 153.880). Used until MEASURE_T or TMAX saves one (TMAX alone goes back to this)
 #define TEMP_R_MIN_MM      4.0f     // the pull-off point after homing, just off the switch
-#define TEMP_R_MAX_MM      144.59f  // CHECK: measured 2026-10-28 from a hand-placed zero, before r had a switch. Measure the travel from the r_min switch and correct this: nothing else stops r at its outer end
+#define TEMP_R_MAX_MM      193.5f   // 2026-12-04: the arm was extended about 50 mm; jogged out from a homed r (SET_HOMED offset of 50) to a safe stop at 193.97 mm, less 0.5 mm. Was 144.59. Nothing else stops r at its outer end
 #define LIMIT_TOL          0.01f    // deg or mm a target may be outside a limit (rounding), it is clamped
 #define THETA_MAX_LIMIT    thetaMaxLimit        // MEASURE_T and TMAX can change it
 

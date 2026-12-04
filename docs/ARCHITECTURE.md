@@ -170,4 +170,4 @@ The emergency stop sends `!`, which the Mega handles at once (it also turns the 
 |---|---|
 | Page turn tuning | The turn runs (Turn view), but its numbers are defaults, not yet tuned on a real book |
 | Search from the last touch | The search starts where it is set, not just above the last touch |
-| r outer limit | No switch. The soft maximum (144.59 mm) was measured before r had a home switch and needs checking against the new zero |
+| r outer limit | No switch. The soft maximum is 193.5 mm, measured from the r min switch on 2026-12-04 after the arm was extended about 50 mm |

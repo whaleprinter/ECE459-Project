@@ -379,7 +379,14 @@ class KeypadUI:
             elif key == "rest":
                 ui.turner.go_rest()
             elif key == "park":
-                ui.turner.park()
+                turner = ui.turner
+                turner.park()
+                while turner.parking:              # the park runs in its own thread; report how it ended
+                    time.sleep(0.1)
+                if turner.park_error:
+                    raise RuntimeError("park: %s" % turner.park_error)
+                if turner.park_note:
+                    notes.append(turner.park_note)
             elif key == "motors_off":
                 link.set_motors(False)
             elif key == "motors_on":
@@ -398,9 +405,11 @@ class KeypadUI:
                 if not turner.finished:
                     raise RuntimeError("the turn was stopped")
 
+        notes = []
+
         def run():
             if self._try(act):
-                self.toast("%s: done." % label)
+                self.toast("%s: done.%s" % (label, " " + _sentence(notes[0]) if notes else ""))
             self.job_label = ""
 
         self.job_label = label

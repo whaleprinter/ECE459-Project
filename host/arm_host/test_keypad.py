@@ -19,6 +19,7 @@ import arm_host
 import fake_cam
 import keypad
 import keypad_ui
+import page_turn
 
 
 def wait(cond, seconds=8.0):
@@ -427,6 +428,49 @@ class TurnStep(TurnOnce):
         self.assertTrue(wait(lambda: not t.running, 10))
         self.assertFalse(t.finished)
         self.assertTrue(self.sup.latched)
+
+
+class Park(TurnOnce):
+    def park_via_keypad(self):
+        self.kp._go("machine")
+        self.kp.cursor = [r["key"] for r in self.kp.machine_rows()].index("park")
+        self.press("KP5", "KP5")
+        self.assertTrue(wait(lambda: self.kp.job and not self.kp.job.is_alive(), 30))
+
+    def test_park_turns_both_motors_off(self):
+        self.park_via_keypad()
+        self.assertTrue(wait(lambda: self.ui.link.status.get("motors") == "none"))
+        self.assertIn("Park, then motors off: done", self.kp.snapshot()["toast"])
+
+    def test_theta_max_switch_on_the_way_still_parks(self):
+        """The switch trips before theta max: that is the end of the sweep, so motors off anyway."""
+        t, link = self.ui.turner, self.ui.link
+        real = t._move
+
+        def move(lk, to, feed, now):
+            if t.parking == "park_theta":
+                link.alarm = "theta_max"        # as the Mega reports ALARM limit theta_max
+                raise page_turn.TurnError("limit switch alarm: theta_max")
+            return real(lk, to, feed, now)
+        t._move = move
+        sent = []
+        orig_send = link.send
+        link.send = lambda line, *a, **k: (sent.append(line), orig_send(line, *a, **k))[1]
+        self.park_via_keypad()
+        self.assertIn("CLEAR", sent, "the alarm is cleared so homing works next time")
+        self.assertTrue(wait(lambda: link.status.get("motors") == "none"))
+        self.assertTrue(t.parked)
+        self.assertIn("Sweep max", self.kp.snapshot()["toast"])
+
+    def test_other_failures_keep_the_motors_on(self):
+        t, link = self.ui.turner, self.ui.link
+
+        def move(lk, to, feed, now):
+            raise page_turn.TurnError("the arm did not finish the move in time")
+        t._move = move
+        self.park_via_keypad()
+        self.assertEqual(link.status.get("motors"), "theta,r", "no dropping the arm on an unknown failure")
+        self.assertIn("Park:", self.kp.snapshot()["toast"])
 
 
 class Looking(Rig):

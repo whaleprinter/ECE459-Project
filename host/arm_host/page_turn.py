@@ -316,6 +316,7 @@ class TurnRunner:
         self.probing = None         # the Find spine stage while it runs
         self.spine_result = None    # the last Find spine: touches, spine or error
         self.park_error = None
+        self.park_note = None        # a park that ended on the theta_max switch says so here
         self.parked = False
 
     def _reset(self):
@@ -684,13 +685,27 @@ class TurnRunner:
             # r out first where the arm is, so the roller leaves the page
             now = self._move(link, [now[0], cfg["r_max"]], p["return_speed"], now)
             self.parking = "park_theta"
-            now = self._move(link, [cfg["theta_max"], cfg["r_max"]], p["return_speed"], now)
+            self.park_note = None
+            try:
+                now = self._move(link, [cfg["theta_max"], cfg["r_max"]], p["return_speed"], now)
+            except TurnError:
+                # The theta_max switch is the end of the sweep: tripping it on
+                # the way to theta max puts the arm where a park means to, so
+                # clear the alarm (homing needs it clear) and carry on to
+                # motors off. Anything else, or a stop, still ends the park
+                # with the motors on, so the arm is not dropped in mid air.
+                if self.stop_requested or link.alarm != "theta_max":
+                    raise
+                link.send("CLEAR")
+                self.park_note = ("theta_max tripped before the θ maximum (%.2f°): run Sweep max to set it"
+                                  % cfg["theta_max"])
+                link.log("parking: " + self.park_note)
             if self.stop_requested:
                 raise Stopped()
             self.parking = "park_off"
             link.set_motors(False)
             self.parked = True
-            link.log("parked at θ %.2f°, r %.2f mm, motors off" % (cfg["theta_max"], cfg["r_max"]))
+            link.log("parked at r %.2f mm, θ at its end, motors off" % cfg["r_max"])
         except Stopped:
             self.park_error = "stopped"
             link.log("parking stopped")
@@ -731,7 +746,7 @@ class TurnRunner:
             "problems": problems(self.params, cfg) if cfg else [], "estimate_s": round(secs, 1) if secs else None,
             "running": self.running and not self.parking and not self.probing, "parking": self.parking,
             "probing": self.probing, "spine_result": self.spine_result,
-            "park_error": self.park_error, "parked": self.parked, "stage": self.stage, "stepping": self.stepping, "waiting": self.waiting,
+            "park_error": self.park_error, "park_note": self.park_note, "parked": self.parked, "stage": self.stage, "stepping": self.stepping, "waiting": self.waiting,
             "touch": self.touch, "last_touch": self.last_touch, "error": self.error, "finished": self.finished,
             "aborted": self.aborted, "seconds": round(end - self.started_at, 1) if self.started_at else None,
             "history": self.history,

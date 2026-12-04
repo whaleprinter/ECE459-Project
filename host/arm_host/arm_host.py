@@ -1029,6 +1029,23 @@ def cmd_status(link):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
+
+
+def web_version():
+    """Changes whenever a file in web/ changes: open pages reload when it does, so a
+    deploy reaches the HDMI display and the console without anyone touching them.
+    A fingerprint of every file's name, size and time, not the newest time: the
+    Jetson's clock starts again from the same moment at every boot, so a file from
+    an earlier boot can look newer than one copied now."""
+    import hashlib
+    h = hashlib.md5()
+    try:
+        for f in sorted(os.listdir(WEB)):
+            st = os.stat(os.path.join(WEB, f))
+            h.update(("%s:%d:%d;" % (f, st.st_size, int(st.st_mtime))).encode())
+    except OSError:
+        return ""
+    return h.hexdigest()[:12]
 TURN_PARAMS = os.path.join(HERE, "turn_params.json")   # the page turn's settings (Turn screen)
 WEB_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
              ".css": "text/css; charset=utf-8", ".ttf": "font/ttf"}
@@ -1199,7 +1216,7 @@ class Handler(BaseHTTPRequestHandler):
                 "keypad": s.keypad.snapshot(),
                 "jetson": s.jetson.snapshot(),
                 "ports": ["fake"] if s.fake else find_ports(),
-                "r0": R0_MM, "log": log,
+                "r0": R0_MM, "log": log, "web": web_version(),
             }))
         else:
             self._send(404, {"error": "not found"})

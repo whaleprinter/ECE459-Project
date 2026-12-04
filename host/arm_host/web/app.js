@@ -640,7 +640,7 @@ function render() {
   if (screen_ === "arm") draw();
 }
 async function poll() {
-  try { state = await api("/api/state"); }
+  try { state = await api("/api/state"); reloadIfNewWeb(state); }
   catch (e) { $("head").textContent = "The Jetson is not answering."; $("sub").textContent = "The stop cannot reach the arm from this screen. Keep clear."; return; }
   if ($("r0").value === "") $("r0").value = state.r0;
   render();

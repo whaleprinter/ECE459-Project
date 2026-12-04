@@ -74,3 +74,12 @@ function countText(s) {
 }
 const countPct = s => s.timer_on && s.count !== null ? Math.min(100, s.count / s.interval * 100) : 0;
 const canNext = st => st.session.state === "running" && !st.session.busy && !st.session.attention && !st.safety.latched && !st.safety.doubt;
+
+// A deploy changes the app's web files: reload, so screens nobody touches
+// (the HDMI display, the console) pick up the new pages by themselves.
+let shownWeb = null;
+function reloadIfNewWeb(st) {
+  if (!st || !st.web) return;
+  if (shownWeb === null) shownWeb = st.web;
+  else if (st.web !== shownWeb) location.reload();
+}

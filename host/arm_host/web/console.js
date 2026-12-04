@@ -99,7 +99,7 @@ function renderSteps(s, show) {
 }
 
 async function poll() {
-  try { st = await api("/api/state?client=" + CLIENT); lost = false; }
+  try { st = await api("/api/state?client=" + CLIENT); lost = false; reloadIfNewWeb(st); }
   catch (e) { lost = true; }
   render(false);
 }

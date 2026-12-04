@@ -218,7 +218,7 @@ function feedCamera() {
 }
 
 async function poll() {
-  try { st = await api("/api/state?client=display"); lost = false; }
+  try { st = await api("/api/state?client=display"); lost = false; reloadIfNewWeb(st); }
   catch (e) { lost = true; }
   render();
 }

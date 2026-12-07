@@ -410,6 +410,14 @@ The problems list says if any waypoint is out of reach. The "r change on the way
 
 **Pump on / Pump off** is on the Arm view and the Turn view. Off always works. On is refused while the stop is on or a turn or session runs. The emergency stop and every limit switch alarm turn it off.
 
+### Left or right rest
+
+The turn starts from its rest pose and goes back to it. Under **rest** on the Turn view, **Rest on the right** picks the right rest (θ 130°, r 153.5 mm = r max − 40 by default) instead of the left one (θ 10°, r 120 mm). θ can stall on the left, where the arm hangs toward the θ min switch; on the right it holds. Go to rest and Abort use the same choice. The R handle on the drawing moves whichever rest is chosen.
+
+### Restart on stall
+
+On the Arm view under **Stall**. If θ stalls and the arm falls onto the θ min switch, the Mega either raises "ALARM limit theta_min" (during a move) or, holding still, reports the switch pressed while it thinks θ is well away from it. With **Restart on stall** ticked the app then turns the pump off, stops the turn that was running (it is not retried), clears the alarm, turns the motors on, homes θ alone (the arm lies on its home switch, so this is short; r keeps its homing) and goes back to the rest pose. Other moves are refused while it runs. It does nothing while the emergency stop is on, while homing, with the θ motor off, or while a session's page cycle stays busy, and it gives up after 3 stalls in 10 minutes. With it off, a stall only adds a line to the log.
+
 ### Parking
 
 **Park machine** (on the Arm view under Park, and on the Turn view) turns the pump off, brings r to the turn's out position (120 mm by default), swings θ over to its max, then moves r out to its max and turns both motors off. θ swings with r in because at r max the θ motor doesn't have the torque. The arm rests there without power. Use it before switching off. It needs the arm homed, and the emergency stop halts it with the motors still on. With the motors off the arm leans on the θ max switch. Afterwards the button reads **Wake and home**: it turns both motors on and homes. When θ starts on the θ max switch, homing first moves it 15° toward home with that switch allowed to stay pressed, checks the switch let go, then homes as usual. (Before this, homing from there stopped with a "wrong switch" alarm, because a switch behind a move must let go within 4°.)

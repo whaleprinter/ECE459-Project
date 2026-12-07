@@ -93,6 +93,9 @@ READY_TIMEOUT_S = 4.0        # the Mega resets when the port opens
 REPLY_TIMEOUT_S = 5.0        # longest wait for an answer while the Mega is not busy moving
 STATUS_PERIOD_S = 0.25       # how often to ask the Mega for its status ("?")
 RECONNECT_PERIOD_S = 2.0     # how often to look for the Mega again after the link is lost
+STALL_MAX_RESTARTS = 3      # restart on stall gives up after this many in
+STALL_WINDOW_S = 600        # ... this long
+STALL_SWITCH_MARGIN_DEG = 1.0   # holding still, θ min pressing this far past the soft minimum is a stall
 # ====================================================
 
 BAUD_CONSTANTS = {9600: termios.B9600, 57600: termios.B57600, 115200: termios.B115200}
@@ -483,6 +486,8 @@ class MegaLink:
         self.alarm_count = 0                    # ALARM lines seen, so a waiting turn notices a new one
         self.touch_result = None                # the last TOUCH search: {"hit": bool, "theta", "r"}
         self.feed_setting = 100.0               # the F last asked for (the Mega's own starts at 100)
+        self.on_event = None                    # f(link, kind, switch, pressed): "alarm" or "switch" lines (UIState's stall watch)
+        self.homing = False                     # HOME / MEASURE_T running (their switch hits are on purpose)
         self.last_target = None                 # the last move queued, for the far-r θ slow-down
         self.reboots = 0
         self.stats = {"sent": 0, "received": 0, "ok": 0, "err": 0, "last_reply_ms": None,
@@ -563,6 +568,8 @@ class MegaLink:
                     self.alarm = line.split()[-1]
                     self.alarm_count += 1
                 self.log("< " + line)
+                if line.startswith("ALARM"):
+                    self._event("alarm", self.alarm, True)
                 continue
             if line == "touch none" or line.startswith("touch hit"):
                 kv = parse_keyvals(line)
@@ -575,6 +582,8 @@ class MegaLink:
             if line.startswith("#"):        # information from the Mega (homing, switch states)
                 self.log("< " + line)
                 m = re.match(r"# switch (\w+) (pressed|released)$", line)
+                if m:
+                    self._event("switch", m.group(1), m.group(2) == "pressed")
                 if m and m.group(1) in self.switch_test:
                     seen = self.switch_test[m.group(1)]
                     seen["presses" if m.group(2) == "pressed" else "releases"] += 1
@@ -590,6 +599,13 @@ class MegaLink:
                     self.last_event = line[2:]
                 continue
             self.replies.put(line)
+
+    def _event(self, kind, switch, pressed):
+        if self.on_event:
+            try:
+                self.on_event(self, kind, switch, pressed)
+            except Exception as e:   # never let the reader die
+                self.log("event handler: %s" % e)
 
     def _poll_loop(self):
         while self.alive:
@@ -716,7 +732,11 @@ class MegaLink:
         """MEASURE_T: finds the right theta switch and sets the theta maximum,
         then reads the new config line."""
         self.measured = None
-        reply = self.send("MEASURE_T", timeout=HOME_TIMEOUT_S)
+        self.homing = True
+        try:
+            reply = self.send("MEASURE_T", timeout=HOME_TIMEOUT_S)
+        finally:
+            self.homing = False
         if reply != "ok":
             raise LinkError(reply)
         self.send("I")
@@ -792,7 +812,11 @@ class MegaLink:
     def home(self, which="all"):
         """Homes both axes ("all") or one ("T", "R"). Returns when it is finished."""
         line = {"all": "HOME", "T": "HOME_T", "R": "HOME_R"}[which]
-        reply = self.send(line, timeout=HOME_TIMEOUT_S)
+        self.homing = True
+        try:
+            reply = self.send(line, timeout=HOME_TIMEOUT_S)
+        finally:
+            self.homing = False
         if reply != "ok":
             raise LinkError(reply)
 
@@ -1102,8 +1126,13 @@ class UIState:
         self.cam = CamClient(cam_url)
         self.turner = TurnRunner(lambda: self.link, self.log, TURN_PARAMS)
         self.sup = Supervisor(lambda: self.link, lambda: self.runner, self.cam, self.log,
-                              get_turner=lambda: self.turner, save_dir=save_dir)
+                              get_turner=lambda: self.turner, save_dir=save_dir,
+                              is_recovering=lambda: self.stall["recovering"])
         self.keypad = KeypadUI(self)        # the number pad and the display on the machine
+        # Restart on stall (the turn settings' restart_on_stall)
+        self.stall_lock = threading.Lock()
+        self.stall_times = []               # when recent restarts ran
+        self.stall = {"recovering": False, "count": 0, "last": None, "note": None}
 
     def log(self, text):
         print(text)
@@ -1117,6 +1146,7 @@ class UIState:
                 raise LinkError("stop the path or turn first")
             self.disconnect(by_user=False)
             self.link = MegaLink(port or self.port_arg, self.fake, self.log)
+            self.link.on_event = self._on_link_event
             self.runner = PathRunner(self.link)
             self.user_disconnected = False
 
@@ -1183,8 +1213,100 @@ class UIState:
 
     def need_idle(self):
         link = self.need_link()
+        if self.stall["recovering"]:
+            raise LinkError("restarting after a θ stall: wait for it to finish")
         self.sup.gate()
         return link
+
+    # ----- restart on stall -----
+    # θ can stall on the left side, where the arm hangs toward the θ min
+    # switch, and fall onto it. The Mega sees that as "ALARM limit/wrong_switch
+    # theta_min" during a move, or (holding still, no alarm) as the switch
+    # pressing while it thinks θ is well away from it. With restart_on_stall on,
+    # instead of leaving the arm stopped: pump off, CLEAR, motors on, home θ
+    # (it lies on its home switch, so homing is short; r keeps its homing), then
+    # back to the rest pose. At most STALL_MAX_RESTARTS in STALL_WINDOW_S.
+    def _on_link_event(self, link, kind, switch, pressed):
+        if switch != "theta_min" or not pressed or link is not self.link or link.homing:
+            return
+        st = link.status
+        if st.get("state") == "homing":
+            return
+        if kind == "switch":
+            if "theta" not in str(st.get("homed", "")).split(","):
+                return                    # not homed: the switch is expected anywhere
+            if "theta" not in str(st.get("motors", "")).split(","):
+                return                    # θ motor off (parked, or by hand): the arm may lean anywhere
+            if st.get("theta", 0.0) < link.config.get("theta_min", 0.0) + STALL_SWITCH_MARGIN_DEG:
+                return                    # it is next to the switch anyway
+        where = "at θ %.1f°" % st["theta"] if isinstance(st.get("theta"), (int, float)) else ""
+        if not self.turner.params.get("restart_on_stall"):
+            self.log("θ stall? the θ min switch tripped %s. Turn on Restart on stall to recover by itself" % where)
+            return
+        threading.Thread(target=self._recover_stall, args=(kind, where), daemon=True).start()
+
+    def _recover_stall(self, kind, where):
+        if not self.stall_lock.acquire(False):
+            return                        # already restarting
+        try:
+            now = time.time()
+            self.stall_times = [t for t in self.stall_times if now - t < STALL_WINDOW_S]
+            if len(self.stall_times) >= STALL_MAX_RESTARTS:
+                self._stall_note("θ stalled %d times in %d min: not restarting again. Check the arm, then home it"
+                                 % (len(self.stall_times) + 1, STALL_WINDOW_S // 60))
+                return
+            self.stall_times.append(now)
+            self.stall["recovering"] = True
+            self.log("θ stall: the θ min switch tripped %s (%s). Restart on stall: homing θ, then back to rest"
+                     % (where, "alarm" if kind == "alarm" else "while holding"))
+            link = self.link
+            # let whatever was moving the arm end first
+            if self.turner.running or (self.runner and self.runner.running):
+                if self.turner.running:
+                    self.turner.stop()
+                if self.runner and self.runner.running:
+                    self.runner.stop()
+                self._stall_wait(lambda: not self.turner.running and not (self.runner and self.runner.running), 10)
+            if not self._stall_wait(lambda: not self.sup.cycle_busy(), 20):
+                self._stall_note("θ stall: the session's page cycle is still busy, so not restarting. Home by hand")
+                return
+            if self.sup.latched:
+                self._stall_note("the emergency stop is on: not restarting after the θ stall")
+                return
+            if not link or not link.alive or link is not self.link:
+                self._stall_note("the Mega is gone: not restarting after the θ stall")
+                return
+            link.pump(False)
+            link.send("CLEAR")
+            link.set_motors(True)
+            link.home("T")
+            if self.sup.latched:
+                self._stall_note("the emergency stop came on: stopped after homing θ")
+                return
+            before = link.done_count
+            self.turner.go_rest()
+            if not self._stall_wait(lambda: link.done_count != before, 60):
+                raise LinkError("the move back to rest did not finish")
+            self.stall["count"] += 1
+            self.stall["last"] = time.strftime("%H:%M:%S")
+            self._stall_note("θ stall at %s: θ homed again and the arm is back at rest" % self.stall["last"])
+        except Exception as e:
+            self._stall_note("θ stall: could not restart (%s). Clear the alarm and home by hand" % e)
+        finally:
+            self.stall["recovering"] = False
+            self.stall_lock.release()
+
+    def _stall_note(self, text):
+        self.stall["note"] = text
+        self.log(text)
+
+    def _stall_wait(self, ok, seconds):
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            if ok():
+                return True
+            time.sleep(0.05)
+        return ok()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1243,6 +1365,7 @@ class Handler(BaseHTTPRequestHandler):
                 "config": link.config if link else DEFAULT_CONFIG,
                 "runner": s.runner.snapshot() if s.runner else None,
                 "turn": s.turner.snapshot(),
+                "stall": dict(s.stall, on=bool(s.turner.params.get("restart_on_stall"))),
                 "keypad": s.keypad.snapshot(),
                 "jetson": s.jetson.snapshot(),
                 "ports": ["fake"] if s.fake else find_ports(),

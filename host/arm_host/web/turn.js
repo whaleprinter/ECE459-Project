@@ -70,7 +70,7 @@ function tPlan(p, touch) {
     tSweep(p, bulge),
     st("pump_off", "pump", null, null, { wait: p.release_wait_s }),
     st("out", "move", [p.release_theta, p.out_r], p.out_speed),
-    st("rest_return", "move", [p.rest_theta, p.rest_r], p.return_speed),
+    st("rest_return", "move", tRest(p), p.return_speed),
   ];
 }
 function tSweep(p, bulge) {
@@ -93,7 +93,7 @@ function tProblems(p) {
     if (t < cfg.theta_min - 0.01 || t > cfg.theta_max + 0.01) out.push(`${name}: θ ${t.toFixed(1)}° is outside ${cfg.theta_min} to ${cfg.theta_max}°`);
     if (r < cfg.r_min - 0.01 || r > cfg.r_max + 0.01) out.push(`${name}: r ${r.toFixed(1)} mm is outside ${cfg.r_min} to ${cfg.r_max} mm`);
   };
-  inside("Rest", p.rest_theta, p.rest_r);
+  inside(p.rest_right ? "Right rest" : "Left rest", ...tRest(p));
   inside("Lift", p.lift_theta, p.lift_r);
   inside("Search start", p.search_start_theta, p.search_r);
   inside("Search give-up", p.search_end_theta, p.search_r);
@@ -112,6 +112,9 @@ function tProblems(p) {
   if (p.search_start_theta + p.bulge_dtheta <= p.release_theta) out.push("The bulge must stay right of the pump-off θ, or there is nothing to sweep");
   return out;
 }
+
+// the rest a turn starts from and returns to (page_turn.rest_pose)
+const tRest = p => p.rest_right ? [p.right_rest_theta, p.right_rest_r] : [p.rest_theta, p.rest_r];
 
 // ---------- the form ----------
 const fmt1 = v => (Math.round(v * 10) / 10).toString();
@@ -206,7 +209,7 @@ const clampR = v => Math.min(cfg.r_max, Math.max(cfg.r_min, Math.round(v * 10) /
 // The points you can drag, and what dragging each one changes
 function tHandles(p, plan) {
   return [
-    { n: "R", at: [p.rest_theta, p.rest_r], set: ([t, r]) => { p.rest_theta = clampT(t); p.rest_r = clampR(r); } },
+    { n: "R", at: tRest(p), set: ([t, r]) => { if (p.rest_right) { p.right_rest_theta = clampT(t); p.right_rest_r = clampR(r); } else { p.rest_theta = clampT(t); p.rest_r = clampR(r); } } },
     { n: "1", at: [p.lift_theta, p.lift_r], set: ([t, r]) => { p.lift_theta = clampT(t); p.lift_r = clampR(r); } },
     { n: "2", at: [p.search_start_theta, p.search_r], set: ([t, r]) => { p.search_start_theta = clampT(t); p.search_r = clampR(r); } },
     { n: "3", at: [p.search_end_theta, p.search_r], set: ([t, r]) => { p.search_end_theta = clampT(t); p.search_r = clampR(r); } },
@@ -244,7 +247,7 @@ function drawTurn() {
   const running = T && T.running, now = tStageIndex();
   const touch = running && T.touch ? T.touch : tGuess(tp);
   const plan = tPlan(tp, touch);
-  let from = [tp.rest_theta, tp.rest_r];
+  let from = tRest(tp);
   plan.forEach((s, i) => {
     if (s.kind === "pump") return;
     const alpha = running && i < now ? 0.3 : 1, width = running && i === now ? 3 : 2;
@@ -350,7 +353,7 @@ $("turnAbort").onclick = () => tSend("/api/turn/abort", {});
 $("turnRest").onclick = () => tSend("/api/turn/rest", {});
 $("turnSave").onclick = () => tSend("/api/turn/params", { params: tp }, () => { tpDirty = false; notice("Turn settings saved"); });
 $("turnUndo").onclick = () => { tp = Object.assign({}, state.turn.params); tpDirty = false; tAfterEdit(); };
-$("turnDefaults").onclick = () => { tp = Object.assign({}, state.turn.defaults, { use_in_session: tp.use_in_session }); tpDirty = true; tAfterEdit(); };
+$("turnDefaults").onclick = () => { tp = Object.assign({}, state.turn.defaults, { use_in_session: tp.use_in_session, restart_on_stall: tp.restart_on_stall }); tpDirty = true; tAfterEdit(); };
 // ---------- profiles: named sets of turn settings ----------
 const tProfileName = () => $("turnProfile").value;
 $("turnProfileLoad").onclick = () => {
@@ -434,7 +437,7 @@ function renderTurnText() {
   // stage list
   const plan = tPlan(tp, T.running && T.touch ? T.touch : null), now = tStageIndex();
   const box = $("turnStages"); box.textContent = "";
-  let from = [tp.rest_theta, tp.rest_r], secs = 0;
+  let from = tRest(tp), secs = 0;
   plan.forEach((s, i) => {
     const label = (T.stages.find(x => x.key === s.key) || {}).label || s.key;
     const li = el("li", T.running && i < now ? "done" : T.running && i === now ? "now" : "");

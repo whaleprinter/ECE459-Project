@@ -353,6 +353,10 @@ function renderMotors(st, connected) {
   }
   $("motInfo").textContent = !connected ? "" : motorsNow === null ? "This firmware cannot turn its motors off."
     : `On now: ${{ "theta,r": "θ and r", theta: "θ only", r: "r only", none: "neither" }[motorsNow] || motorsNow}`;
+  const stall = state.stall || {};
+  if (document.activeElement !== $("stallOn")) $("stallOn").checked = !!stall.on;
+  $("stallInfo").textContent = stall.recovering ? "Restarting after a θ stall…"
+    : [stall.note, stall.count ? `Restarts so far: ${stall.count}.` : ""].filter(Boolean).join(" ");
 }
 // Switch test: one row per switch input the Mega reports. The pin comes from
 // the Mega's config line; the connector is the shield's label for that port.
@@ -413,6 +417,7 @@ $("sessStart").onclick = () => act(() => {
 $("sessPause").onclick = () => act(() => api("/api/session/pause", {}));
 $("sessNext").onclick = () => act(() => api("/api/session/next", {}));
 $("turnPage").onclick = () => act(() => api("/api/turn_page", {}));
+$("stallOn").onchange = e => act(() => api("/api/turn/params", { params: { restart_on_stall: e.target.checked } }));
 $("turnsArm").onchange = e => act(() => api("/api/turn/params", { params: { use_in_session: e.target.checked } }));
 $("sessFinish").onclick = () => act(async () => {
   const j = await api("/api/session/finish", {});

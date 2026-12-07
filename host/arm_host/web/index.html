@@ -189,6 +189,10 @@
             <button class="btn small" id="motAll" data-move>Both off</button>
           </div>
           <p class="note" id="motInfo" style="margin-top: 8px;"></p>
+          <h2 class="h-title sec">Stall</h2>
+          <label class="check"><input type="checkbox" id="stallOn"> Restart on stall</label>
+          <p class="note" style="margin-top: 6px;">If θ stalls and the arm falls onto the θ min switch, the machine homes θ again (r keeps its homing) and goes back to rest, instead of stopping. A turn that was running is not retried. Gives up after 3 stalls in 10 minutes, or while the emergency stop is on.</p>
+          <p class="note" id="stallInfo" style="margin-top: 6px;"></p>
           <h2 class="h-title sec">Park</h2>
           <p class="note" style="margin-bottom: 8px;">Pump off, r out to its max, θ over to its max, then both motors off. The arm rests there without power. Turn the motors on and home before moving again.</p>
           <div class="row" style="gap: 8px;">

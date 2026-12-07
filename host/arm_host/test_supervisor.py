@@ -32,6 +32,77 @@ def wait(cond, seconds=8.0):
     return False
 
 
+class Stall(unittest.TestCase):
+    """Restart on stall: θ falls onto its min switch, the app homes θ and goes back to rest."""
+
+    def setUp(self):
+        self.lines = []
+        self.state = arm_host.UIState(None, True, "http://127.0.0.1:1")
+        self.state.log = self.lines.append
+        self.dir = tempfile.mkdtemp()
+        self.state.turner = page_turn.TurnRunner(lambda: self.state.link, self.state.log,
+                                                 os.path.join(self.dir, "turn.json"))
+        self.state.connect()
+        self.link = self.state.link
+        self.link.tune({"theta_speed": 300, "theta_start": 300, "r_speed": 300, "r_start": 300})
+        self.link.home("all")
+        self.state.turner.set_params({"restart_on_stall": True, "rest_theta": 20, "rest_r": 50})
+        self.assertTrue(wait(lambda: self.link.status.get("homed") == "theta,r", 10))
+
+    def tearDown(self):
+        self.state.disconnect(by_user=True)
+
+    def go(self, theta, r):
+        self.link.move(theta, r, 100)
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - theta) < 0.01, 20))
+
+    def test_an_alarm_on_theta_min_homes_theta_and_goes_to_rest(self):
+        self.go(60, 50)
+        sent, orig = [], self.link.send
+        self.link.send = lambda line, *a, **k: (sent.append(line), orig(line, *a, **k))[1]
+        self.state._on_link_event(self.link, "alarm", "theta_min", True)
+        self.assertTrue(wait(lambda: self.state.stall["count"] == 1 and not self.state.stall["recovering"], 30),
+                        self.state.stall)
+        self.assertIn("HOME_T", sent)
+        self.assertNotIn("HOME", sent)                          # r keeps its homing
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 20) < 0.01, 20))
+        self.assertEqual(self.link.status.get("homed"), "theta,r")
+
+    def test_the_switch_next_to_its_min_is_not_a_stall(self):
+        self.go(2.5, 50)
+        self.state._on_link_event(self.link, "switch", "theta_min", True)
+        time.sleep(0.5)
+        self.assertEqual(self.state.stall["count"], 0)
+        self.assertIsNone(self.state.stall["note"])
+
+    def test_off_only_says_so(self):
+        self.state.turner.set_params({"restart_on_stall": False})
+        self.go(60, 50)
+        self.state._on_link_event(self.link, "switch", "theta_min", True)
+        time.sleep(0.3)
+        self.assertEqual(self.state.stall["count"], 0)
+        self.assertTrue(any("Restart on stall" in l for l in self.lines))
+
+    def test_gives_up_after_too_many(self):
+        self.state.stall_times = [time.time()] * arm_host.STALL_MAX_RESTARTS
+        self.state._on_link_event(self.link, "alarm", "theta_min", True)
+        self.assertTrue(wait(lambda: self.state.stall["note"] and "not restarting again" in self.state.stall["note"], 5))
+        self.assertEqual(self.state.stall["count"], 0)
+
+    def test_no_session_cycle_starts_while_restarting(self):
+        self.state.sup.touch()
+        self.state.stall["recovering"] = True
+        with self.assertRaises(Busy):
+            self.state.sup._need_arm()
+        self.state.stall["recovering"] = False
+        self.state.sup._need_arm()                              # fine again
+
+    def test_restart_on_stall_is_not_in_profiles(self):
+        t = self.state.turner
+        t.save_profile("p")
+        self.assertNotIn("restart_on_stall", t.profiles()["p"])
+
+
 class Rig(unittest.TestCase):
     with_turn = True
 
@@ -443,18 +514,35 @@ class Turn(Rig):
         self.assertTrue(sent[-1].endswith("F 100"), sent[-1])
 
     def test_search_goes_fast_to_near_the_last_touch(self):
+        self.turner.set_params({"search_slow_deg": 3})     # the fake page is at θ 118
         p = self.turner.params
-        self.turner.last_touch = (p["search_start_theta"] + 20, p["search_r"])
+        self.turner.last_touch = (118, p["search_r"])
         moves, real = [], self.turner._move
         self.turner._move = lambda lk, to, feed, now: (moves.append((list(to), feed)), real(lk, to, feed, now))[1]
         now = self.turner._fast_search(self.link, p, [p["search_start_theta"], p["search_r"]])
-        fast_to = min(p["search_start_theta"] + 20 - p["search_slow_deg"], p["search_end_theta"])
+        fast_to = 118 - 3
         self.assertEqual(moves, [([fast_to, p["search_r"]], p["search_speed"])])
         self.assertAlmostEqual(now[0], fast_to)
         moves.clear()
-        self.turner.last_touch = (p["search_start_theta"] + 20, p["search_r"] + 30)   # touched at another r: no shortcut
+        self.turner.last_touch = (124, p["search_r"])       # the page came closer than last time
+        self.turner._move(self.link, [p["search_start_theta"], p["search_r"]], 100, now)
+        now = self.turner._fast_search(self.link, p, [p["search_start_theta"], p["search_r"]])
+        self.assertEqual([m[0] for m in moves[1:]], [[121, p["search_r"]], [p["search_start_theta"], p["search_r"]]])
+        moves.clear()
+        self.turner.last_touch = (118, p["search_r"] + 30)   # touched at another r: no shortcut
         self.turner._fast_search(self.link, p, now)
         self.assertEqual(moves, [])
+
+    def test_right_rest(self):
+        self.turner.set_params({"rest_right": True, "right_rest_theta": 130, "right_rest_r": 150})
+        stages = dict((s["key"], s) for s in page_turn.plan(self.turner.params))
+        self.assertEqual(stages["rest_return"]["to"], [130, 150])
+        self.turner.go_rest()
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 130) < 0.01
+                             and abs(self.link.status.get("r", 0) - 150) < 0.01, 20))
+        self.turner.set_params({"rest_right": False})
+        self.assertEqual(page_turn.rest_pose(self.turner.params),
+                         [self.turner.params["rest_theta"], self.turner.params["rest_r"]])
 
     def test_one_axis_moves_alone(self):
         sent, orig = [], self.link.send

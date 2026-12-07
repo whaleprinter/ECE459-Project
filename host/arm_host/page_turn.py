@@ -72,8 +72,11 @@ class Stopped(Exception):
 # (group, key, label, unit, default, low, high). The Turn screen draws its
 # fields from this list, so a new parameter only needs a line here.
 PARAMS = [
-    ("rest", "rest_theta", "θ", "°", 10.0, 0, 180),
-    ("rest", "rest_r", "r", "mm", 120.0, 0, 300),
+    ("rest", "rest_right", "Rest on the right (off: the left rest)", "", False, None, None),
+    ("rest", "rest_theta", "Left rest θ", "°", 10.0, 0, 180),
+    ("rest", "rest_r", "Left rest r", "mm", 120.0, 0, 300),
+    ("rest", "right_rest_theta", "Right rest θ", "°", 130.0, 0, 180),
+    ("rest", "right_rest_r", "Right rest r (r max − 40)", "mm", 153.5, 0, 300),
     ("lift", "lift_theta", "θ", "°", 90.0, 0, 180),
     ("lift", "lift_r", "r", "mm", 40.0, 0, 300),
     ("lift", "lift_speed", "Speed", "%", 50.0, 1, 100),
@@ -104,8 +107,21 @@ PARAMS = [
     ("rest_return", "return_speed", "Speed", "%", 50.0, 1, 100),
 ]
 DEFAULTS = dict((p[1], p[4]) for p in PARAMS)
+# Machine settings kept with the turn settings but not shown in the turn
+# form, and not part of a profile
 DEFAULTS["use_in_session"] = False
-BOOL_KEYS = set(["use_in_session"] + [p[1] for p in PARAMS if isinstance(p[4], bool)])
+DEFAULTS["restart_on_stall"] = False
+NOT_IN_PROFILES = ("use_in_session", "restart_on_stall")
+BOOL_KEYS = set(list(NOT_IN_PROFILES) + [p[1] for p in PARAMS if isinstance(p[4], bool)])
+
+
+def rest_pose(p):
+    """The rest the turn starts from and goes back to: the left one, or with
+    rest_right the right one (2026-12-07: θ stalls on the left side, where
+    the arm hangs toward the θ min switch; on the right it holds)."""
+    if p.get("rest_right"):
+        return [p["right_rest_theta"], p["right_rest_r"]]
+    return [p["rest_theta"], p["rest_r"]]
 
 STAGES = [
     ("lift", "Lift to the middle"),
@@ -233,7 +249,7 @@ def plan(p, touch=None):
         "bulge": (bulge, p["bulge_speed"]),
         "sweep": (sweep_end, p["sweep_speed"]),
         "out": ([p["release_theta"], p["out_r"]], p["out_speed"]),
-        "rest_return": ([p["rest_theta"], p["rest_r"]], p["return_speed"]),
+        "rest_return": (rest_pose(p), p["return_speed"]),
     }
     out = []
     for key, label in STAGES:
@@ -264,7 +280,7 @@ def problems(p, cfg):
         if not cfg["r_min"] - LIMIT_TOL <= r <= cfg["r_max"] + LIMIT_TOL:
             out.append("%s: r %.1f mm is outside %.1f to %.1f mm" % (name, r, cfg["r_min"], cfg["r_max"]))
 
-    inside("Rest", p["rest_theta"], p["rest_r"])
+    inside("Right rest" if p.get("rest_right") else "Left rest", *rest_pose(p))
     inside("Lift", p["lift_theta"], p["lift_r"])
     inside("Search start", p["search_start_theta"], p["search_r"])
     inside("Search give-up", p["search_end_theta"], p["search_r"])
@@ -423,7 +439,8 @@ class TurnRunner:
         would) under name, replacing a profile of that name."""
         name = self._profile_name(name)
         values = clean(body, self.params) if body else dict(self.params)
-        values.pop("use_in_session", None)
+        for k in NOT_IN_PROFILES:
+            values.pop(k, None)
         allp = self.profiles()
         allp[name] = values
         save(self._profiles_path(), allp)
@@ -436,7 +453,7 @@ class TurnRunner:
         allp = self.profiles()
         if name not in allp:
             raise TurnError("no profile named \"%s\"" % name)
-        values = {k: v for k, v in allp[name].items() if k in DEFAULTS and k != "use_in_session"}
+        values = {k: v for k, v in allp[name].items() if k in DEFAULTS and k not in NOT_IN_PROFILES}
         if self.running:
             raise TurnError("a turn is running")
         self.params = clean(values, self.params)
@@ -597,9 +614,12 @@ class TurnRunner:
             return now
         now = self._move(link, [fast_to, p["search_r"]], p["search_speed"], now)
         link.log("fast search to θ %.1f° (%.1f° short of the last touch), then slowly" % (fast_to, margin))
+        t0 = time.time()                  # a status from after the move, not one from before it ended
+        while getattr(link, "status_time", t0 + 1) <= t0 and time.time() - t0 < 1.0:
+            time.sleep(0.02)
         if "touch" in str(link.status.get("inputs", "")).split(","):
-            # the page is closer than last time: back off and search from there
-            back = max(p["search_start_theta"], fast_to - 2 * margin)
+            # the page is closer than last time: back to the search start and search the whole way
+            back = p["search_start_theta"]
             link.log("the page is already touched: back to θ %.1f° and search from there" % back)
             now = self._move(link, [back, p["search_r"]], p["search_speed"], now)
             deadline = time.time() + 3
@@ -698,7 +718,7 @@ class TurnRunner:
             moves = []
             if now[1] < p["out_r"] - 0.5:
                 moves.append(("abort_out", [now[0], p["out_r"]], p["out_speed"]))
-            moves.append(("abort_rest", [p["rest_theta"], p["rest_r"]], p["return_speed"]))
+            moves.append(("abort_rest", rest_pose(p), p["return_speed"]))
             for key, to, feed in moves:
                 self.stage = key
                 now = self._move(link, to, feed, now)
@@ -867,14 +887,15 @@ class TurnRunner:
         """Moves to the rest pose (the arm must be free)."""
         link = self.get_link()
         p = self.params
-        link.move(p["rest_theta"], p["rest_r"], p["return_speed"])
+        to = rest_pose(p)
+        link.move(to[0], to[1], p["return_speed"])
 
     def snapshot(self):
         cfg = self.get_link().config if self.get_link() else None
         preview = self.plan if self.running and self.plan else plan(self.params, self.touch or self.last_touch)
         secs = None
         if cfg:
-            secs, now = 0.0, [self.params["rest_theta"], self.params["rest_r"]]
+            secs, now = 0.0, rest_pose(self.params)
             for s in preview:
                 if s["kind"] == "pump":
                     secs += s["wait"]

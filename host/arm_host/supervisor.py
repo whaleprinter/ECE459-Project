@@ -151,8 +151,10 @@ def _att(kind, title, body, actions):
 
 class Supervisor:
     def __init__(self, get_link, get_runner, cam, log=print, get_turner=None,
-                 settle_s=SETTLE_S, client_timeout_s=CLIENT_TIMEOUT_S, save_dir=None):
+                 settle_s=SETTLE_S, client_timeout_s=CLIENT_TIMEOUT_S, save_dir=None, is_recovering=None):
         self.get_link, self.get_runner, self.cam, self.log = get_link, get_runner, cam, log
+        # true while the app restarts after a θ stall (arm_host.UIState): no new cycle then
+        self.is_recovering = is_recovering or (lambda: False)
         # where a finished session's PDF is saved, named after the session
         self.save_dir = save_dir or os.path.join(os.path.expanduser("~"), "Documents", "Scans")
         self.pending_start = None         # the settings of a start waiting for its first page
@@ -325,6 +327,8 @@ class Supervisor:
             raise Busy("the arm is not homed: set it up under Arm")
         if self.mega_moving():
             raise Busy("the arm is moving")
+        if self.is_recovering():
+            raise Busy("restarting after a θ stall")
 
     def start(self, body):
         self._need_ready()

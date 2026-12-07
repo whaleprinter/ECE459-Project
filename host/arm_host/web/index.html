@@ -166,7 +166,9 @@
           <h3 class="h-sub sec-s">By hand</h3>
           <p class="note" style="margin-bottom: 8px;">With the switches off, place the arm, type where it is, and confirm.</p>
           <div class="row-end">
+            <label class="check" title="Untick to leave θ's homing as it is"><input type="checkbox" id="ovTOn" checked></label>
             <label class="field" style="width: 70px;">θ<input type="number" id="ovT" step="0.1"></label>
+            <label class="check" title="Untick to leave r's homing as it is"><input type="checkbox" id="ovROn" checked></label>
             <label class="field" style="width: 70px;">r<input type="number" id="ovR" step="0.1"></label>
             <button class="btn small" id="setHomed" data-move>Set as homed</button>
             <button class="btn small" id="switches" data-move>Switches off</button>
@@ -210,10 +212,13 @@
             <span>r</span><button class="btn small" style="padding: 0;" data-jog="R,-10" data-move>−10</button><button class="btn small" style="padding: 0;" data-jog="R,-1" data-move>−1</button><button class="btn small" style="padding: 0;" data-jog="R,1" data-move>+1</button><button class="btn small" style="padding: 0;" data-jog="R,10" data-move>+10</button>
           </div>
           <div class="row-end sec-s">
+            <label class="check" title="Untick to leave θ where it is"><input type="checkbox" id="gTOn" checked></label>
             <label class="field" style="width: 70px;">θ<input type="number" id="gT" value="0"></label>
+            <label class="check" title="Untick to leave r where it is"><input type="checkbox" id="gROn" checked></label>
             <label class="field" style="width: 70px;">r<input type="number" id="gR" value="0"></label>
             <button class="btn small" id="goto" data-move>Go</button>
           </div>
+          <p class="note" style="margin-top: 6px;">Tick the axes to move: an unticked axis stays put and need not be homed. The jog buttons move one axis only.</p>
           <h2 class="h-title sec">Tuning</h2>
           <div class="tune">
             <span></span><span class="label">Top</span><span class="label">Accel</span><span class="label">Start</span><span class="label">Corner</span>
@@ -265,10 +270,16 @@
             <button class="btn small" id="turnDefaults">Defaults</button>
             <span class="note" id="turnDirty"></span>
           </div>
+          <div class="row" style="gap: 8px; margin-top: 8px; align-items: flex-end; flex-wrap: wrap;">
+            <label class="field" style="width: 220px;">Profile<select id="turnProfile"></select></label>
+            <button class="btn small" id="turnProfileLoad">Load</button>
+            <button class="btn small" id="turnProfileSaveAs">Save as profile…</button>
+            <button class="btn small" id="turnProfileDelete">Delete</button>
+          </div>
           <label class="check" style="margin-top: 8px;"><input type="checkbox" id="turnUse"> Use for session turns</label>
           <p class="note" id="turnProblems" style="margin-top: 8px; color: var(--accent);"></p>
           <div id="turnForm" class="stack"></div>
-          <p class="note sec-s">Speeds are percent of the axis top speed (Tuning under Arm). The touch search never runs faster than the θ start speed, so it can stop dead on the switch. Run and Step save what is on screen first.</p>
+          <p class="note sec-s">Speeds are percent of the axis top speed (Tuning under Arm). The touch search itself never runs faster than 10°/s (set in the firmware), so it can stop dead on the switch. After the first touch, the search goes fast to a few degrees short of the last touch, then searches slowly from there. Run and Step save what is on screen first.</p>
         </section>
       </div>
     </section>

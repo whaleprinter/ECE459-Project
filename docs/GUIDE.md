@@ -239,7 +239,7 @@ With the switches off, only the soft limits protect θ and r, and they are only 
 
 ### Tuning
 
-Current limits: θ 2 to 140°, r 4 to 193.5 mm. Top speeds: 30°/s and 40 mm/s. If θ stalls, lower its accel and corner values under **Tuning** and press **Save**. Values are saved on the Mega. **Code values** goes back to the defaults.
+Current limits: θ 2 to 140°, r 4 to 193.5 mm. A move that swings θ while r is past 145 mm is slowed, down to half speed at r max, because the longer arm is heavier on the θ motor. Top speeds: 30°/s and 40 mm/s. If θ stalls, lower its accel and corner values under **Tuning** and press **Save**. Values are saved on the Mega. **Code values** goes back to the defaults.
 
 ---
 
@@ -412,7 +412,7 @@ The problems list says if any waypoint is out of reach. The "r change on the way
 
 ### Parking
 
-**Park machine** (on the Arm view under Park, and on the Turn view) turns the pump off, moves r out to its max where the arm is, moves θ over to its max, then turns both motors off. The arm rests there without power. Use it before switching off. It needs the arm homed, and the emergency stop halts it with the motors still on. With the motors off the arm leans on the θ max switch. Afterwards the button reads **Wake and home**: it turns both motors on and homes. When θ starts on the θ max switch, homing first moves it 15° toward home with that switch allowed to stay pressed, checks the switch let go, then homes as usual. (Before this, homing from there stopped with a "wrong switch" alarm, because a switch behind a move must let go within 4°.)
+**Park machine** (on the Arm view under Park, and on the Turn view) turns the pump off, brings r to the turn's out position (120 mm by default), swings θ over to its max, then moves r out to its max and turns both motors off. θ swings with r in because at r max the θ motor doesn't have the torque. The arm rests there without power. Use it before switching off. It needs the arm homed, and the emergency stop halts it with the motors still on. With the motors off the arm leans on the θ max switch. Afterwards the button reads **Wake and home**: it turns both motors on and homes. When θ starts on the θ max switch, homing first moves it 15° toward home with that switch allowed to stay pressed, checks the switch let go, then homes as usual. (Before this, homing from there stopped with a "wrong switch" alarm, because a switch behind a move must let go within 4°.)
 
 ### Drawn paths
 

@@ -459,7 +459,7 @@ class KeypadUI:
 
     WARN = {"home_all": "r goes in to its switch, then θ to its left switch.",
             "home_r": "r goes in to its switch.", "home_t": "θ goes to its left switch.",
-            "rest": "The arm goes to its rest pose.", "park": "r goes out, θ to its max, then the motors go off.",
+            "rest": "The arm goes to its rest pose.", "park": "θ swings to its max with r in, then r goes out and the motors go off.",
             "motors_off": "The arm may drop when the motors go off. Hold it."}
 
     def _machine_ok(self, row, now):

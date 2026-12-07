@@ -279,13 +279,19 @@ $("save").onclick = () => {
 };
 async function act(fn) { try { await fn(); } catch (e) { notice(e.message); } poll(); }
 $("run").onclick = () => act(async () => { const path = sentPath(); await api("/api/run", { points: path, feed: feed() }); runPath = path; });
+// t or r null: that axis stays where it is (and need not be homed)
 function goTo(t, r) { return act(() => api("/api/goto", { theta: t, r, feed: feed() })); }
 document.querySelectorAll("[data-jog]").forEach(b => { b.onclick = () => {
   const [axis, d] = b.dataset.jog.split(","), p = armPos();
   if (!p) return notice("No position from the Mega yet");
-  goTo(p[0] + (axis === "T" ? +d : 0), p[1] + (axis === "R" ? +d : 0));
+  goTo(axis === "T" ? p[0] + +d : null, axis === "R" ? p[1] + +d : null);   // one axis only
 }; });
-$("goto").onclick = () => goTo(parseFloat($("gT").value) || 0, parseFloat($("gR").value) || 0);
+$("goto").onclick = () => {
+  const t = $("gTOn").checked ? parseFloat($("gT").value) : null, r = $("gROn").checked ? parseFloat($("gR").value) : null;
+  if (t === null && r === null) return notice("Tick θ, r or both to move");
+  if ((t !== null && !isFinite(t)) || (r !== null && !isFinite(r))) return notice("Type a number for each ticked axis");
+  goTo(t, r);
+};
 $("home").onclick = () => goTo(cfg.theta_min, cfg.r_min);
 $("clearAlarm").onclick = () => act(() => api("/api/command", { line: "CLEAR" }));
 function home(axes) { notice("Homing. The emergency stop aborts it."); return act(() => api("/api/home", { axes })); }
@@ -309,9 +315,11 @@ $("tuneSave").onclick = () => {
 $("tuneReset").onclick = () => act(async () => { await api("/api/tune", {}); tuneInputs.forEach(i => delete i.dataset.edited); notice("Tuning back to the code's values"); });
 $("ovT").oninput = $("ovR").oninput = () => { ovEdited = true; };
 twoPress($("setHomed"), "Press again: skip homing", () => {
-  const t = parseFloat($("ovT").value), r = parseFloat($("ovR").value);
-  if (!isFinite(t) || !isFinite(r)) return notice("Type where θ and r are now first");
-  act(async () => { await api("/api/set_homed", { theta: t, r }); ovEdited = false; notice(`Set as homed at θ ${t}°, r ${r} mm`); });
+  const t = $("ovTOn").checked ? parseFloat($("ovT").value) : null, r = $("ovROn").checked ? parseFloat($("ovR").value) : null;
+  if (t === null && r === null) return notice("Tick θ, r or both to set as homed");
+  if ((t !== null && !isFinite(t)) || (r !== null && !isFinite(r))) return notice("Type where each ticked axis is now first");
+  const what = [t !== null ? `θ ${t}°` : "", r !== null ? `r ${r} mm` : ""].filter(Boolean).join(", ");
+  act(async () => { await api("/api/set_homed", { theta: t, r }); ovEdited = false; notice(`Set as homed at ${what}`); });
 });
 const switchesOff = () => cfg && cfg.switches === "off";
 // Motors: each button turns its driver on with one press, off with two
@@ -586,7 +594,7 @@ function renderArm(s, f, st, connected, m) {
   $("mWarn").textContent = !connected ? "" : (st.alarm && st.alarm !== "none") ? "Limit switch alarm: clear it, then home that axis again."
     : st.state === "homing" ? "Homing. The emergency stop aborts it."
     : (switchesOff() && st.homed !== "theta,r") ? "Switches are off, so Home θ is refused. Place the arm, type its θ and r under By hand, and set as homed."
-    : (st.homed && st.homed !== "theta,r") ? "Moves of an unhomed axis are refused." : "";
+    : (st.homed && st.homed !== "theta,r") ? "Only the homed axis moves: untick the other under Move (jogs move one axis), or set it by hand." : "";
   if (!tmaxEdited && document.activeElement !== $("tmax") && cfg) $("tmax").value = cfg.theta_max;
   for (const i of tuneInputs) if (!i.dataset.edited && document.activeElement !== i && cfg) i.value = cfg[i.dataset.tune] !== undefined ? cfg[i.dataset.tune] : "";
   if (!ovEdited && ![$("ovT"), $("ovR")].includes(document.activeElement)) {

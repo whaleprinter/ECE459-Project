@@ -50,9 +50,9 @@
                               "ok" when queued; when it ends, "touch hit
                               theta=<deg> r=<mm>" (stopped on the switch) or
                               "touch none" (reached the target, no touch),
-                              then "done". It runs no faster than the start
-                              speed (TUNE ..._START), so it can stop dead
-                              without losing steps. Other moves are refused
+                              then "done". It runs no faster than
+                              THETA_TOUCH_DEG_S / R_TOUCH_MM_S (10 each), so it
+                              can stop dead without losing steps. Other moves are refused
                               until it ends
    One character, handled at once, no Enter needed:
      ?                        status: S state=idle|run|homing|alarm theta= r=
@@ -203,6 +203,13 @@
 #define THETA_START_DEG_S  3.0f     // 195 steps/s
 #define R_START_MM_S       2.0f     // 400 steps/s at 1/8
 
+// Fastest a TOUCH search goes, per axis. It stops dead the moment the touch
+// switch closes, so it must be slow enough to stop from. It was the start
+// speed (3 deg/s) until 2026-12-04, which made the page search take ~10 s;
+// 10 deg/s is still only ~40 full steps/s at the motor.
+#define THETA_TOUCH_DEG_S  10.0f    // 651 steps/s
+#define R_TOUCH_MM_S       10.0f    // 2000 steps/s at 1/8
+
 // Corner jump per axis: the largest sudden speed change allowed where two
 // moves meet (the motor is already turning, so this can be bigger than the
 // start speed). It decides how much the planner slows down at each point:
@@ -296,6 +303,7 @@ const float stepsPerUnit[2] = { THETA_STEPS_PER_DEG, R_STEPS_PER_MM };
 float speedUnits[2] = { THETA_SPEED_DEG_S, R_SPEED_MM_S };
 float accelUnits[2] = { THETA_ACCEL_DEG_S2, R_ACCEL_MM_S2 };
 float startUnits[2] = { THETA_START_DEG_S, R_START_MM_S };
+const float touchUnits[2] = { THETA_TOUCH_DEG_S, R_TOUCH_MM_S };
 float cornerJumpUnits[2] = { THETA_CORNER_JUMP_DEG_S, R_CORNER_JUMP_MM_S };
 float *const tuneValue[4] = { speedUnits, accelUnits, startUnits, cornerJumpUnits };
 const char *const tuneName[4] = { "speed", "accel", "start", "jump" };
@@ -682,7 +690,14 @@ bool queueSteps(long thetaTarget, long rTarget, float feedPct) {
   sg.stopOnHit = queueStopOnHit;
   sg.guard = queueGuard;
   sg.leaving = queueLeaving;
-  if (sg.guard) sg.vNom = sg.vStart;   // no faster than it can stop dead from
+  if (sg.guard) {   // no faster than it can stop dead from (it speeds up to that as usual)
+    for (int a = 0; a < 2; a++) {
+      if (d[a] == 0) continue;
+      float cap = touchUnits[a] / (fabs(units[a]) / len);
+      if (cap < sg.vNom) sg.vNom = cap;
+    }
+    if (sg.vStart > sg.vNom) sg.vStart = sg.vNom;
+  }
 
   // Where this move meets the one before it, how fast may the arm go through?
   // Each axis' speed jumps by v x (change in its direction) at the corner;
@@ -907,6 +922,10 @@ void printConfig() {
   Serial.print(TEMP_R_MIN_MM, 3);
   Serial.print(" r_max=");
   Serial.print(TEMP_R_MAX_MM, 3);
+  Serial.print(" theta_touch=");
+  Serial.print(THETA_TOUCH_DEG_S, 3);
+  Serial.print(" r_touch=");
+  Serial.print(R_TOUCH_MM_S, 3);
   for (int k = 0; k < 4; k++) {
     for (int a = 0; a < 2; a++) {
       Serial.print(" ");

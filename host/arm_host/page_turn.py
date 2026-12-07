@@ -81,7 +81,8 @@ PARAMS = [
     ("approach", "search_r", "r", "mm", 60.0, 0, 300),
     ("approach", "approach_speed", "Speed", "%", 50.0, 1, 100),
     ("search", "search_end_theta", "Give up at θ", "°", 135.0, 0, 180),
-    ("search", "search_speed", "Speed", "%", 10.0, 1, 100),
+    ("search", "search_speed", "Fast part speed", "%", 50.0, 1, 100),
+    ("search", "search_slow_deg", "Slow for the last (before the last touch)", "°", 6.0, 0, 90),
     ("bulge", "bulge_dtheta", "θ change (− = left)", "°", -2.0, -45, 45),
     ("bulge", "bulge_dr", "r change (− = in)", "mm", -5.0, -100, 100),
     ("bulge", "bulge_speed", "Speed", "%", 10.0, 1, 100),
@@ -118,6 +119,7 @@ STAGES = [
     ("rest_return", "Down to rest"),
 ]
 LIMIT_TOL = 0.01
+PROFILE_NAME_MAX = 40   # characters in a turn profile's name
 
 
 def load(path):
@@ -290,12 +292,38 @@ def problems(p, cfg):
     return out
 
 
+# θ slows down when r is far out: the arm is heavier on the θ motor there
+# (2026-12-04, after r was extended from 144.59 to 193.5 mm, θ dropped more
+# often at the far end). Up to FAR_R_FROM_MM a θ move runs at the speed asked
+# for; beyond, the speed is capped, falling in a straight line to
+# FAR_R_FEED_PCT percent at r max.
+FAR_R_FROM_MM = 145.0
+FAR_R_FEED_PCT = 50.0
+
+
+def far_r_feed_cap(r, r_max):
+    """The highest feed (percent) for a θ move that reaches out to r."""
+    if r <= FAR_R_FROM_MM or r_max <= FAR_R_FROM_MM:
+        return 100.0
+    share = min(1.0, (r - FAR_R_FROM_MM) / (r_max - FAR_R_FROM_MM))
+    return 100.0 - share * (100.0 - FAR_R_FEED_PCT)
+
+
+def capped_feed(cfg, a, b, feed):
+    """The feed a move from a to b really gets (see far_r_feed_cap)."""
+    if abs(b[0] - a[0]) < 0.001:
+        return feed
+    return min(feed, far_r_feed_cap(max(a[1], b[1]), cfg["r_max"]))
+
+
 def move_seconds(cfg, a, b, feed, theta_cap=None):
     """Rough time for one move, for timeouts and the estimate on screen."""
+    feed = capped_feed(cfg, a, b, feed)
     ts = cfg["theta_speed"] * feed / 100.0
     rs = cfg["r_speed"] * feed / 100.0
-    if theta_cap:
-        ts, rs = min(ts, cfg["theta_start"]), min(rs, cfg["r_start"])
+    if theta_cap:   # a touch search: capped by the Mega (older firmware: at the start speed)
+        ts = min(ts, cfg.get("theta_touch", cfg["theta_start"]))
+        rs = min(rs, cfg.get("r_touch", cfg["r_start"]))
     return max(abs(b[0] - a[0]) / max(ts, 1e-6), abs(b[1] - a[1]) / max(rs, 1e-6))
 
 
@@ -310,8 +338,9 @@ class TurnRunner:
         self.lock = threading.Lock()
         self.go = threading.Event()
         self._reset()
-        self.last_touch = None      # (theta, r) of the last real touch
+        self.last_touch = self._load_last_touch()   # (theta, r) of the last real touch, kept across restarts
         self.history = []           # the last few turns: time, touch, result
+        self.profile = None         # the profile last loaded or saved (its name)
         self.parking = None         # the park stage while parking
         self.probing = None         # the Find spine stage while it runs
         self.spine_result = None    # the last Find spine: touches, spine or error
@@ -347,6 +376,82 @@ class TurnRunner:
         self.params = clean(body, self.params)
         save(self.path, self.params)
         return self.params
+
+    # ----- the last touch, kept so the first search after a restart can go fast too -----
+    def _touch_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.path)), "turn_last_touch.json")
+
+    def _load_last_touch(self):
+        try:
+            with open(self._touch_path()) as f:
+                t = json.load(f)
+            return (float(t[0]), float(t[1]))
+        except (IOError, OSError, ValueError, TypeError, IndexError):
+            return None
+
+    def _save_last_touch(self):
+        try:
+            save(self._touch_path(), list(self.last_touch))
+        except (IOError, OSError):
+            pass
+
+    # ----- named profiles: sets of turn settings saved under a name -----
+    # They live in turn_profiles.json beside turn_params.json. "Use for
+    # session turns" is not part of a profile: loading one leaves it as it is.
+    def _profiles_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.path)), "turn_profiles.json")
+
+    def profiles(self):
+        try:
+            with open(self._profiles_path()) as f:
+                saved = json.load(f)
+            return saved if isinstance(saved, dict) else {}
+        except (IOError, OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _profile_name(name):
+        name = " ".join(str(name or "").split())
+        if not name:
+            raise TurnError("give the profile a name")
+        if len(name) > PROFILE_NAME_MAX:
+            raise TurnError("profile names are at most %d characters" % PROFILE_NAME_MAX)
+        return name
+
+    def save_profile(self, name, body=None):
+        """Saves the settings (body merged over the current ones, as Save
+        would) under name, replacing a profile of that name."""
+        name = self._profile_name(name)
+        values = clean(body, self.params) if body else dict(self.params)
+        values.pop("use_in_session", None)
+        allp = self.profiles()
+        allp[name] = values
+        save(self._profiles_path(), allp)
+        self.profile = name
+        return name
+
+    def load_profile(self, name):
+        """Makes a profile the current settings (and saves them as such)."""
+        name = self._profile_name(name)
+        allp = self.profiles()
+        if name not in allp:
+            raise TurnError("no profile named \"%s\"" % name)
+        values = {k: v for k, v in allp[name].items() if k in DEFAULTS and k != "use_in_session"}
+        if self.running:
+            raise TurnError("a turn is running")
+        self.params = clean(values, self.params)
+        save(self.path, self.params)
+        self.profile = name
+        return self.params
+
+    def delete_profile(self, name):
+        name = self._profile_name(name)
+        allp = self.profiles()
+        if allp.pop(name, None) is None:
+            raise TurnError("no profile named \"%s\"" % name)
+        save(self._profiles_path(), allp)
+        if self.profile == name:
+            self.profile = None
 
     def check(self):
         link = self.get_link()
@@ -477,6 +582,33 @@ class TurnRunner:
                 raise TurnError("the arm did not finish the spine arc in time")
             time.sleep(0.02)
 
+    def _fast_search(self, link, p, now):
+        """The touch search itself can only run at the θ start speed (it has
+        to stop dead on the switch), whatever F it is given. So when the page
+        was touched before at this r, go there quickly at search_speed with a
+        plain move, stopping search_slow_deg short of that touch; the slow
+        search does only the rest. Returns where the arm is."""
+        last = self.last_touch
+        margin = p["search_slow_deg"]
+        if not last or margin <= 0 or abs(last[1] - p["search_r"]) > 1.0:
+            return now
+        fast_to = min(last[0] - margin, p["search_end_theta"])
+        if fast_to <= now[0] + 0.5:
+            return now
+        now = self._move(link, [fast_to, p["search_r"]], p["search_speed"], now)
+        link.log("fast search to θ %.1f° (%.1f° short of the last touch), then slowly" % (fast_to, margin))
+        if "touch" in str(link.status.get("inputs", "")).split(","):
+            # the page is closer than last time: back off and search from there
+            back = max(p["search_start_theta"], fast_to - 2 * margin)
+            link.log("the page is already touched: back to θ %.1f° and search from there" % back)
+            now = self._move(link, [back, p["search_r"]], p["search_speed"], now)
+            deadline = time.time() + 3
+            while "touch" in str(link.status.get("inputs", "")).split(","):
+                if time.time() > deadline:
+                    raise TurnError("the touch switch stays pressed after backing off")
+                time.sleep(0.05)
+        return now
+
     def _run(self, p):
         link = self.get_link()
         stages = dict((s["key"], s) for s in self.plan)
@@ -490,6 +622,7 @@ class TurnRunner:
 
             self._gate("search")
             s = stages["search"]
+            now = self._fast_search(link, p, now)
             before, alarms = link.done_count, link.alarm_count
             link.touch_result = None
             link.touch_search(s["to"][0], s["to"][1], s["feed"])
@@ -498,6 +631,7 @@ class TurnRunner:
             if not res or not res.get("hit"):
                 raise TurnError("no page found by θ %.1f°" % p["search_end_theta"])
             self.touch = self.last_touch = (res["theta"], res["r"])
+            self._save_last_touch()
             link.log("touch at θ %.2f°, r %.2f mm" % self.touch)
             self.plan = plan(p, self.touch)          # the rest follows from the real touch
             stages = dict((x["key"], x) for x in self.plan)
@@ -681,13 +815,19 @@ class TurnRunner:
             link.pump(False)
             cfg, st = link.config, link.status
             now = [st.get("theta", 0.0), st.get("r", 0.0)]
-            link.log("parking: r out, then theta to its max, then motors off")
-            # r out first where the arm is, so the roller leaves the page
-            now = self._move(link, [now[0], cfg["r_max"]], p["return_speed"], now)
+            link.log("parking: r to the out position, theta to its max, then r out and motors off")
+            # Swing θ with r no further out than out_r (the turn's own
+            # travelling radius), then put r out at the end of the sweep: a θ
+            # swing at r max needed more torque than the θ motor has
+            # (2026-12-04). r first, where the arm is, so the roller leaves
+            # the page before θ moves.
+            swing_r = min(max(p["out_r"], cfg["r_min"]), cfg["r_max"])
+            now = self._move(link, [now[0], swing_r], p["return_speed"], now)
             self.parking = "park_theta"
             self.park_note = None
+            tripped = False
             try:
-                now = self._move(link, [cfg["theta_max"], cfg["r_max"]], p["return_speed"], now)
+                now = self._move(link, [cfg["theta_max"], swing_r], p["return_speed"], now)
             except TurnError:
                 # The theta_max switch is the end of the sweep: tripping it on
                 # the way to theta max puts the arm where a park means to, so
@@ -700,12 +840,20 @@ class TurnRunner:
                 self.park_note = ("theta_max tripped before the θ maximum (%.2f°): run Sweep max to set it"
                                   % cfg["theta_max"])
                 link.log("parking: " + self.park_note)
+                tripped = True
+            if self.stop_requested:
+                raise Stopped()
+            if not tripped:
+                # after an alarm the Mega takes no moves until it is homed again,
+                # so r stays where it is then
+                self.parking = "park_r_out"
+                now = self._move(link, [cfg["theta_max"], cfg["r_max"]], p["return_speed"], now)
             if self.stop_requested:
                 raise Stopped()
             self.parking = "park_off"
             link.set_motors(False)
             self.parked = True
-            link.log("parked at r %.2f mm, θ at its end, motors off" % cfg["r_max"])
+            link.log("parked at r %.2f mm, θ at its end, motors off" % now[1])
         except Stopped:
             self.park_error = "stopped"
             link.log("parking stopped")
@@ -740,6 +888,7 @@ class TurnRunner:
         end = self.ended_at or time.time()
         return {
             "params": self.params, "defaults": DEFAULTS,
+            "profiles": sorted(self.profiles(), key=lambda n: n.lower()), "profile": self.profile,
             "schema": [{"group": g, "key": k, "label": l, "unit": u, "low": lo, "high": hi, "bool": isinstance(d, bool)}
                        for g, k, l, u, d, lo, hi in PARAMS],
             "stages": [{"key": k, "label": l} for k, l in STAGES], "plan": preview,

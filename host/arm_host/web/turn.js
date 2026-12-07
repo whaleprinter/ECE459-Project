@@ -118,7 +118,7 @@ const fmt1 = v => (Math.round(v * 10) / 10).toString();
 function tSpeedNote(key, v) {
   if (!cfg || !isFinite(v)) return "%";
   const th = v * cfg.theta_speed / 100, rr = v * cfg.r_speed / 100;
-  if (key === "search_speed") return `% = ${fmt1(Math.min(th, cfg.theta_start))} °/s` + (th > cfg.theta_start ? ", start cap" : "");
+  if (key === "search_speed") return `% = ${fmt1(th)} °/s; the slow part ${fmt1(Math.min(th, cfg.theta_touch || cfg.theta_start))} °/s`;
   return `% = ${fmt1(th)} °/s, ${fmt1(rr)} mm/s`;
 }
 function buildTurnForm(T) {
@@ -351,6 +351,51 @@ $("turnRest").onclick = () => tSend("/api/turn/rest", {});
 $("turnSave").onclick = () => tSend("/api/turn/params", { params: tp }, () => { tpDirty = false; notice("Turn settings saved"); });
 $("turnUndo").onclick = () => { tp = Object.assign({}, state.turn.params); tpDirty = false; tAfterEdit(); };
 $("turnDefaults").onclick = () => { tp = Object.assign({}, state.turn.defaults, { use_in_session: tp.use_in_session }); tpDirty = true; tAfterEdit(); };
+// ---------- profiles: named sets of turn settings ----------
+const tProfileName = () => $("turnProfile").value;
+$("turnProfileLoad").onclick = () => {
+  const name = tProfileName();
+  if (!name) return notice("No profile saved yet: set the values, then Save as profile.");
+  if (tpDirty && !confirm(`Load "${name}"? Your unsaved changes on screen are lost.`)) return;
+  return act(async () => {
+    const res = await api("/api/turn/profile/load", { name });
+    tp = Object.assign({}, res.params); tpDirty = false; tAfterEdit();
+    notice(`Loaded profile "${name}"`);
+  });
+};
+$("turnProfileSaveAs").onclick = () => {
+  const T = state.turn || {};
+  const raw = prompt("Save the settings on screen as a profile named:", T.profile || "");
+  if (raw === null) return;
+  const name = raw.trim().replace(/\s+/g, " ");
+  if (!name) return notice("Give the profile a name.");
+  if ((T.profiles || []).includes(name) && !confirm(`Replace the profile "${name}"?`)) return;
+  return act(async () => {
+    await api("/api/turn/params", { params: tp });          // the screen's values become the current settings too
+    await api("/api/turn/profile/save", { name, params: tp });
+    tpDirty = false; tProfilesShown = null;
+    notice(`Saved profile "${name}"`);
+  });
+};
+$("turnProfileDelete").onclick = () => {
+  const name = tProfileName();
+  if (!name) return;
+  if (!confirm(`Delete the profile "${name}"? The current settings stay as they are.`)) return;
+  return tSend("/api/turn/profile/delete", { name }, () => { tProfilesShown = null; notice(`Deleted profile "${name}"`); });
+};
+let tProfilesShown = null;
+function renderProfiles(T) {
+  const sel = $("turnProfile"), list = T.profiles || [];
+  const key = JSON.stringify([list, T.profile]);
+  if (key === tProfilesShown || document.activeElement === sel) return;
+  tProfilesShown = key;
+  const keep = sel.value;
+  sel.innerHTML = "";
+  if (!list.length) sel.appendChild(el("option", "", "(none saved)")).value = "";
+  list.forEach(n => { const o = el("option", "", n); o.value = n; sel.appendChild(o); });
+  sel.value = list.includes(T.profile) ? T.profile : list.includes(keep) ? keep : (list[0] || "");
+  $("turnProfileLoad").disabled = $("turnProfileDelete").disabled = !list.length;
+}
 $("turnUse").onchange = e => tSend("/api/turn/params", { params: { use_in_session: e.target.checked } });
 document.querySelectorAll("[data-park]").forEach(b => {
   b.onclick = () => {
@@ -367,7 +412,7 @@ document.querySelectorAll("[data-pump]").forEach(b => {
 });
 
 // ---------- drawing the state ----------
-const PARK_LABEL = { park_r: "Parking: r out to its max", park_theta: "Parking: θ over to its max", park_off: "Parking: motors off" };
+const PARK_LABEL = { park_r: "Parking: r to the out position", park_theta: "Parking: θ over to its max", park_r_out: "Parking: r out to its max", park_off: "Parking: motors off" };
 // parked: the last park finished and both motors are still off
 function isParked() {
   const T = state && state.turn, st = state && state.mega && state.mega.status;
@@ -419,6 +464,7 @@ function renderTurn(s, f, st, connected) {
   if (!tpForm) buildTurnForm(T);
   fillTurnForm();
   if (document.activeElement !== $("turnUse")) $("turnUse").checked = !!T.params.use_in_session;
+  renderProfiles(T);
 
   const stageName = T.stage ? (T_LABEL[T.stage] || (T.stages.find(x => x.key === T.stage) || {}).label || T.stage) : "";
   const w = f.latched ? ["Stopped.", "Release the stop before running a turn. The pump went off with the stop."]

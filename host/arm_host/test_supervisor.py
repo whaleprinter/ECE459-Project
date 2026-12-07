@@ -410,6 +410,89 @@ class Turn(Rig):
         self.assertEqual(self.link.status.get("pump"), "off")
         self.assertFalse(self.turner.snapshot()["running"])  # the Turn view does not show a turn
 
+    def test_park_swings_theta_with_r_in_then_puts_r_out(self):
+        moves, real = [], self.turner._move
+        self.turner._move = lambda lk, to, feed, now: (moves.append((list(now), list(to))), real(lk, to, feed, now))[1]
+        self.turner.park()
+        self.assertTrue(wait(lambda: not self.turner.running, 15))
+        self.assertTrue(self.turner.parked, self.turner.park_error)
+        out_r = self.turner.params["out_r"]
+        for a, b in moves:
+            if abs(b[0] - a[0]) > 0.001:                   # every θ move happens with r in
+                self.assertLessEqual(max(a[1], b[1]), out_r + 0.01, (a, b))
+        self.assertAlmostEqual(moves[-1][1][1], self.link.config["r_max"], places=2)
+
+    def test_theta_slows_down_far_out_on_r(self):
+        cfg = self.link.config
+        self.assertEqual(page_turn.far_r_feed_cap(100, cfg["r_max"]), 100)
+        self.assertEqual(page_turn.far_r_feed_cap(cfg["r_max"], cfg["r_max"]), page_turn.FAR_R_FEED_PCT)
+        sent, orig = [], self.link.send
+        self.link.send = lambda line, *a, **k: (sent.append(line), orig(line, *a, **k))[1]
+        st = self.link.status
+        self.link.move(st["theta"], cfg["r_max"], 100)      # r alone: full speed
+        self.assertTrue(sent[-1].endswith("F 100"), sent[-1])
+        self.assertTrue(wait(lambda: abs(self.link.status.get("r", 0) - cfg["r_max"]) < 0.01, 20))
+        self.link.move(st["theta"] + 5, cfg["r_max"], 100)  # θ at r max: capped
+        self.assertTrue(sent[-1].endswith("F %.0f" % page_turn.FAR_R_FEED_PCT), sent[-1])
+        self.assertEqual(self.link.feed_setting, 100)       # the asked-for F is kept for the next move
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - st["theta"] - 5) < 0.01, 20))
+        self.link.move(st["theta"] + 5, 100, None)           # r in: no θ, no cap
+        self.assertTrue(sent[-1].endswith("F 100"), sent[-1])
+        self.assertTrue(wait(lambda: abs(self.link.status.get("r", 0) - 100) < 0.01, 20))
+        self.link.move(st["theta"], 100, None)               # θ close in: the asked-for F again
+        self.assertTrue(sent[-1].endswith("F 100"), sent[-1])
+
+    def test_search_goes_fast_to_near_the_last_touch(self):
+        p = self.turner.params
+        self.turner.last_touch = (p["search_start_theta"] + 20, p["search_r"])
+        moves, real = [], self.turner._move
+        self.turner._move = lambda lk, to, feed, now: (moves.append((list(to), feed)), real(lk, to, feed, now))[1]
+        now = self.turner._fast_search(self.link, p, [p["search_start_theta"], p["search_r"]])
+        fast_to = min(p["search_start_theta"] + 20 - p["search_slow_deg"], p["search_end_theta"])
+        self.assertEqual(moves, [([fast_to, p["search_r"]], p["search_speed"])])
+        self.assertAlmostEqual(now[0], fast_to)
+        moves.clear()
+        self.turner.last_touch = (p["search_start_theta"] + 20, p["search_r"] + 30)   # touched at another r: no shortcut
+        self.turner._fast_search(self.link, p, now)
+        self.assertEqual(moves, [])
+
+    def test_one_axis_moves_alone(self):
+        sent, orig = [], self.link.send
+        self.link.send = lambda line, *a, **k: (sent.append(line), orig(line, *a, **k))[1]
+        st = dict(self.link.status)
+        self.link.move(None, st["r"] + 10, 100)
+        self.assertTrue(sent[-1].startswith("R ") and "T " not in sent[-1], sent[-1])
+        self.assertTrue(wait(lambda: abs(self.link.status.get("r", 0) - st["r"] - 10) < 0.01, 20))
+        self.assertAlmostEqual(self.link.status.get("theta"), st["theta"], places=2)
+        self.link.move(st["theta"] + 3, None)
+        self.assertTrue(sent[-1].startswith("T ") and " R " not in sent[-1], sent[-1])
+        self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - st["theta"] - 3) < 0.01, 20))
+        self.assertAlmostEqual(self.link.status.get("r"), st["r"] + 10, places=2)
+        with self.assertRaises(Exception):
+            self.link.move(None, None)
+
+    def test_profiles_save_load_and_delete(self):
+        t = self.turner
+        t.set_params({"use_in_session": True, "rest_r": 110})
+        before = t.params["search_r"]
+        self.assertEqual(t.save_profile("  Thick   book ", {"search_r": 70}), "Thick book")
+        self.assertEqual(t.params["search_r"], before)        # saving a profile alone leaves the current settings
+        t.set_params({"rest_r": 90, "search_r": 50, "use_in_session": False})
+        params = t.load_profile("Thick book")
+        self.assertEqual((params["rest_r"], params["search_r"]), (110, 70))
+        self.assertFalse(params["use_in_session"], "a profile does not switch session turns on or off")
+        self.assertEqual(page_turn.load(t.path)["rest_r"], 110)  # loaded = saved as current
+        snap = t.snapshot()
+        self.assertEqual((snap["profiles"], snap["profile"]), (["Thick book"], "Thick book"))
+        again = page_turn.TurnRunner(lambda: self.link, self.lines.append, t.path)
+        self.assertIn("Thick book", again.profiles())           # kept on disk
+        with self.assertRaises(page_turn.TurnError):
+            t.save_profile("   ")
+        with self.assertRaises(page_turn.TurnError):
+            t.load_profile("nope")
+        t.delete_profile("Thick book")
+        self.assertEqual(t.snapshot()["profiles"], [])
+
     def test_stop_while_parking_leaves_the_motors_on(self):
         self.turner.park()
         self.sup.estop("test")

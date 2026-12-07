@@ -53,7 +53,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from keypad_ui import KeypadUI
-from page_turn import TurnError, TurnRunner
+from page_turn import TurnError, TurnRunner, capped_feed
 from supervisor import Busy, CamClient, CamError, Supervisor
 
 try:
@@ -65,6 +65,8 @@ except ImportError:   # pragma: no cover
 # Used only until the Mega's "config" line arrives (j_mega sends it at
 # startup and on "I"), and by the fake Mega.
 # The speed limits TUNE can change while the Mega runs
+# A move or F line that sets the Mega's F (TOUCH and TMAX keep theirs)
+FEED_RE = re.compile(r"^(?:T\s*-?[\d.]+\s*)?(?:R\s*-?[\d.]+\s*)?F\s*([\d.]+)\s*$")
 TUNE_KEYS = ["theta_speed", "r_speed", "theta_accel", "r_accel", "theta_start", "r_start", "theta_jump", "r_jump"]
 
 DEFAULT_CONFIG = {
@@ -387,9 +389,9 @@ class FakeMega:
             else:
                 feed = value
         c = self.cfg
-        if not c["theta_min"] <= target[0] <= c["theta_max"]:
+        if "T" in seen and not c["theta_min"] <= target[0] <= c["theta_max"]:   # as j_mega: only the axes named
             return "err theta out of range"
-        if not c["r_min"] <= target[1] <= c["r_max"]:
+        if "R" in seen and not c["r_min"] <= target[1] <= c["r_max"]:
             return "err r out of range"
         if not 1 <= feed <= 100:
             return "err feed must be 1 to 100"
@@ -480,6 +482,8 @@ class MegaLink:
         self.alarm = None
         self.alarm_count = 0                    # ALARM lines seen, so a waiting turn notices a new one
         self.touch_result = None                # the last TOUCH search: {"hit": bool, "theta", "r"}
+        self.feed_setting = 100.0               # the F last asked for (the Mega's own starts at 100)
+        self.last_target = None                 # the last move queued, for the far-r θ slow-down
         self.reboots = 0
         self.stats = {"sent": 0, "received": 0, "ok": 0, "err": 0, "last_reply_ms": None,
                       "max_reply_ms": None, "connected_at": time.time()}
@@ -549,6 +553,7 @@ class MegaLink:
                 continue
             if line == "done":
                 self.done_count += 1
+                self.last_target = None   # the arm stands still: its position is the status's
                 self.last_event = "done"
                 self.log("< done")
                 continue
@@ -658,6 +663,9 @@ class MegaLink:
             self.stats["max_reply_ms"] = round(max(ms, self.stats["max_reply_ms"] or 0), 1)
             if reply == "ok":
                 self.stats["ok"] += 1
+                m = FEED_RE.match(line)
+                if m:                       # the Mega keeps this F for later moves
+                    self.feed_setting = float(m.group(1))
             elif reply.startswith("err"):
                 self.stats["err"] += 1
             is_move = line.startswith(("T", "R", "F")) and not line.startswith("TMAX")
@@ -666,12 +674,32 @@ class MegaLink:
             return reply
 
     def move(self, theta, r, feed=None, quiet=False):
-        line = "T %.3f R %.3f" % (theta, r)
+        """Queues a move. theta or r None leaves that axis where it is (and
+        it need not be homed). A θ move far out on r is slowed (page_turn.
+        far_r_feed_cap). The Mega keeps an F until the next one, so each move
+        sends its own F; with feed None it is the last one asked for."""
+        if theta is None and r is None:
+            raise LinkError("give θ, r or both")
         if feed is not None:
-            line += " F %.0f" % feed
+            self.feed_setting = float(feed)
+        st, last = self.status, self.last_target
+        here = (st.get("theta", 0.0), st.get("r", 0.0))
+        if last is not None:
+            here = (last[0] if theta is None else here[0], last[1] if r is None else here[1])
+        to = (here[0] if theta is None else theta, here[1] if r is None else r)
+        starts = [(st.get("theta", to[0]), st.get("r", to[1]))]
+        if last is not None:
+            starts.append(last)
+        want = self.feed_setting
+        eff = min(capped_feed(self.config, a, to, want) for a in starts)
+        line = " ".join(part for part in ("" if theta is None else "T %.3f" % theta,
+                                          "" if r is None else "R %.3f" % r) if part)
+        line += " F %.0f" % max(1, eff)
         reply = self.send(line, quiet=quiet)
+        self.feed_setting = want      # send() noted this line's F, which may be the capped one
         if reply != "ok":
-            raise LinkError("move to (%.3f, %.3f) refused: %s" % (theta, r, reply))
+            raise LinkError("move to %s refused: %s" % (line.rsplit(" F ", 1)[0], reply))
+        self.last_target = to
 
     def position(self):
         """(theta deg, r mm) as the Mega reports it."""
@@ -743,6 +771,8 @@ class MegaLink:
     def touch_search(self, theta, r, feed):
         """TOUCH: queues a move that stops on the touch switch. The result
         arrives in touch_result just before "done"."""
+        st = self.status
+        feed = capped_feed(self.config, (st.get("theta", theta), st.get("r", r)), (theta, r), feed)
         reply = self.send("TOUCH T %.3f R %.3f F %.0f" % (theta, r, max(1, min(100, feed))))
         if reply != "ok":
             raise LinkError("touch search refused: %s" % reply)
@@ -1327,6 +1357,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": True})
             elif self.path == "/api/turn/params":
                 self._send(200, {"ok": True, "params": s.turner.set_params(body.get("params") or {})})
+            elif self.path == "/api/turn/profile/save":
+                name = s.turner.save_profile(body.get("name"), body.get("params"))
+                self._send(200, {"ok": True, "name": name})
+            elif self.path == "/api/turn/profile/load":
+                self._send(200, {"ok": True, "params": s.turner.load_profile(body.get("name"))})
+            elif self.path == "/api/turn/profile/delete":
+                s.turner.delete_profile(body.get("name"))
+                self._send(200, {"ok": True})
             elif self.path == "/api/turn/run":
                 s.need_idle()
                 s.turner.start(bool(body.get("step")), body.get("params"))
@@ -1365,8 +1403,11 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/goto":
                 link = s.need_idle()
                 cfg = link.config
-                theta = min(max(float(body["theta"]), cfg["theta_min"]), cfg["theta_max"])
-                r = min(max(float(body["r"]), cfg["r_min"]), cfg["r_max"])
+                # θ or r left out (or null) stays where it is: one axis can
+                # move while the other is not homed
+                t_in, r_in = body.get("theta"), body.get("r")
+                theta = None if t_in in (None, "") else min(max(float(t_in), cfg["theta_min"]), cfg["theta_max"])
+                r = None if r_in in (None, "") else min(max(float(r_in), cfg["r_min"]), cfg["r_max"])
                 feed = body.get("feed")
                 link.move(theta, r, float(feed) if feed else None)
                 self._send(200, {"ok": True, "theta": theta, "r": r})

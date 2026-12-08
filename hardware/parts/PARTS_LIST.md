@@ -51,7 +51,7 @@ Everything needed to build one page turner. Items marked **$** were bought for t
 | Wood board for the camera mast | 1 | Hardware store |  |  |  |
 | Clear acrylic sheet, laser cut: book platform (581.9 × 350 mm, bent into a V) and the two arm plates | 1 | Duke Co-Lab / lab stock |  |  |  |
 | Heat-set threaded inserts (boom end face) | as needed | Duke ECE stockroom |  |  |  |
-| Lowe's purchase (entry reads "DNO" on the course sheet) | 1 | Lowe's |  | $ 18.24 | [TBD: confirm what this was] |
+| Wood and large bolts for the base and frame | 1 | Lowe's |  | $ 18.24 | Listed as "DNO" on the course sheet |
 
 ## Sensors
 

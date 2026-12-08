@@ -26,7 +26,7 @@ Structure,"Plywood baseplate, 609.6 × 609.6 × 19.05 mm (24 × 24 × ¾ in)",1,
 Structure,Wood board for the camera mast,1,Hardware store,,,,no,,
 Structure,"Clear acrylic sheet, laser cut: book platform (581.9 × 350 mm, bent into a V) and the two arm plates",1,Duke Co-Lab / lab stock,,,,no,,
 Structure,Heat-set threaded inserts (boom end face),as needed,Duke ECE stockroom,,,,no,,
-Structure,"Lowe's purchase (entry reads ""DNO"" on the course sheet)",1,Lowe's,,18.24,18.24,yes,[TBD: confirm what this was],
+Structure,Wood and large bolts for the base and frame,1,Lowe's,,18.24,18.24,yes,"Listed as ""DNO"" on the course sheet",
 Sensors,"Lever microswitch, NC (θ min, θ max, r min)",3,Duke ECE stockroom,,,,no,Mounted on printed posts; normally closed to GND,
 Sensors,Arducam 16 MP IMX298 USB autofocus camera,1,Amazon,B0522,58.99,58.99,yes,"UVC, MJPEG 4656×3496 at 10 fps; focus set manually",https://www.amazon.com/dp/B0DBTK235K
 Electronics,Seeed reComputer J1010 (Jetson Nano 4 GB),1,Course kit,,,,no,"Ubuntu 18.04, Python 3.6",

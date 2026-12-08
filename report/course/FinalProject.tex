@@ -61,19 +61,19 @@ The machine is a polar arm that rotates about an axis parallel to the book's spi
 
 \begin{figure}[!htb]
 \centering
-\begin{subfigure}[b]{0.235\textwidth}
-  \includegraphics[width=\textwidth]{machine-build.jpg}
-  \caption{The machine}
+\begin{subfigure}[b]{0.37\textwidth}
+  \includegraphics[width=\textwidth]{hero.jpg}
+  \caption{Partway through a turn}
 \end{subfigure}\hfill
-\begin{subfigure}[b]{0.36\textwidth}
+\begin{subfigure}[b]{0.2775\textwidth}
   \includegraphics[width=\textwidth]{grabber-bulge.jpg}
   \caption{Page bulged under the cup}
 \end{subfigure}\hfill
-\begin{subfigure}[b]{0.38\textwidth}
-  \includegraphics[width=\textwidth]{cad-assembly-iso.png}
-  \caption{Fusion 360 assembly}
+\begin{subfigure}[b]{0.247\textwidth}
+  \includegraphics[width=\textwidth]{render-assembly.jpg}
+  \caption{Fusion 360 render}
 \end{subfigure}
-\caption{The page turner. The arm pivots on the right, the book lies in the V cradle on the acrylic platform, and the camera looks down from the wooden mast. The Jetson and the Mega with its shield sit under the platform.}
+\caption{The page turner. The arm pivots behind the book, the book lies in the V cradle on the acrylic platform, and the camera looks down from the wooden mast. The Jetson and the Mega with its shield sit under the platform.}
 \label{fig:machine}
 \end{figure}
 
@@ -181,6 +181,14 @@ The operator uses a browser on a laptop plugged into the Jetson (Figure~\ref{fig
 %==================================================================
 
 We designed the whole machine as one Fusion 360 assembly before building it, including the bought parts, so fits, clearances and the arm's full sweep over the book were checked before anything was cut or printed. The custom parts were 3D printed in PETG on a Bambu Lab X1C (cradle mounts, motor mount, switch posts, carriage, boom, camera arm and the whole grabber); the arm plates and book platform are laser-cut acrylic, and the base and camera mast are wood. Printing in-house let us change the grabber, print it and test it on a real book the same day.
+
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.6\textwidth]{turn-sequence.jpg}
+\caption{One turn: (a) the grabber lands on the right page, (b) the cup lifts the page, (c) the arm sweeps it over the spine, (d) the page lies on the left and the camera has read the new page numbers.}
+\label{fig:turn}
+\end{figure}
 
 \textbf{Arm and pivot.} The arm is two acrylic plates held apart by standoffs, with the slide motor between them. It clamps through goBILDA~\cite{gobilda} hubs to an 8~mm REX axle running in flanged bearings in two goBILDA U-channel uprights. Bought parts carry every load (axle, bearings, hubs, gear, rail); everything else is printed. \textbf{Slide.} An MGN12H rail and an 8~mm lead screw drive the carriage; a lead screw fits inside the arm and resists back-driving better than a belt. \textbf{Grabber.} A printed tool plate on the end of the boom carries a 38~mm printer pickup roller on a spring-loaded swing arm, the touch switch, and a 20~mm spring-buffered silicone cup just inboard of the roller. When the arm pulls the roller toward the spine, the top page bulges up into the cup and the pump lifts only that bulge.
 

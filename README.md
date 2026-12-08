@@ -2,10 +2,9 @@
 
 A machine that turns the pages of a hardcover book one page at a time and scans each spread into a PDF. It was built for ECE 459 at Duke University (Fall 2026) by **Roshan Sundaram, Lalitha Pingali and Amrita Ganeriwalla**.
 
-<!-- PHOTO: replace with docs/images/hero.jpg once it exists (see docs/images/README.md) -->
-![The page turner](docs/images/machine-build.jpg)
+![The page turner partway through a turn](docs/images/hero.jpg)
 
-<!-- VIDEO: add a link to the demo video here, e.g. [Watch a page turn (YouTube)](https://...) -->
+**Videos:** [a session turning pages on its own](docs/videos/session-front.mp4) · [a longer session with the camera](docs/videos/session-with-camera.mp4) · [all videos](docs/videos)
 
 ## How it works
 
@@ -13,9 +12,13 @@ A polar arm pivots about an axis parallel to the book's spine, and a lead-screw 
 
 An overhead camera reads the printed page numbers to check that exactly one sheet turned, and appends each spread to a PDF.
 
+<p align="center">
+  <img src="docs/images/page-turn.gif" width="70%" alt="One page turn, sped up 2.5 times">
+</p>
+
 <p>
+  <img src="docs/images/grabber-closeup.jpg" width="49%" alt="The grabber: sprung roller, touch switch and suction cup">
   <img src="docs/images/grabber-bulge.jpg" width="49%" alt="The page bulged up under the suction cup">
-  <img src="docs/images/cad-assembly-iso.png" width="49%" alt="Fusion 360 assembly">
 </p>
 
 **Results:** the grabber picked up exactly one page almost every time, and a full turn takes about 20 s. The turn time is set by software speed limits.
@@ -32,8 +35,12 @@ An overhead camera reads the printed page numbers to check that exactly one shee
 | **Parts list** | Every part, its source and its cost ($342.42 spent) | [`hardware/parts`](hardware/parts/PARTS_LIST.md) |
 
 <p>
+  <img src="docs/images/render-assembly.jpg" width="49%" alt="Fusion 360 render of the whole machine">
+  <img src="docs/images/render-grabber.jpg" width="49%" alt="Fusion 360 render of the grabber">
+</p>
+<p>
   <img src="docs/images/pcb-3d.png" width="49%" alt="The Mega Shield in KiCad">
-  <img src="docs/images/ui-turn.jpg" width="49%" alt="The Turn view of the web interface">
+  <img src="docs/images/keypad-panel.jpg" width="49%" alt="The keypad and HDMI panel used to run the machine">
 </p>
 
 ## Documentation
@@ -52,7 +59,7 @@ vision/            The book camera: page detection, page numbers, PDF
 hardware/cad/      Fusion 360 and STEP models, drawings
 hardware/pcb/      KiCad project, schematic PDF, Gerbers, design notes
 hardware/parts/    Parts list and the course purchasing sheet
-docs/              Build report, operating guide, architecture, images
+docs/              Build report, operating guide, architecture, images, videos
 report/            Course report, demo plan, LaTeX source of the build report
 archive/           Breadboard-era sketches, early plans, PCB autosaves, third-party references
 ```

@@ -73,9 +73,11 @@ The book lies open in a V-shaped acrylic cradle. A polar arm pivots about an axi
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.45\linewidth]{machine-build.jpg}
-\caption{The page turner during the build. The arm pivots at the right, the book sits in the blue cradle on the acrylic platform, and the camera looks down from the wooden mast.}
+\includegraphics[width=0.9\linewidth]{hero.jpg}
+\caption{The page turner partway through a turn. The arm pivots behind the book, the book sits in the V cradle on the acrylic platform, and the HDMI panel in front shows the session.}
 \end{figure}
+
+Videos of the machine running are in \href{https://github.com/whaleprinter/ECE459-Project/blob/main/docs/videos}{\texttt{docs/\allowbreak{}videos}}: a session turning pages on its own, a longer session with the camera, a turn stepped through from the keypad, the switch test, the camera and the diagnostics screen.
 
 \textbf{Final results} (Section 10): the grabber picked up exactly one page almost every time, and a full turn takes about 20 s from rest to rest. The time is set by software speed limits that can be tuned.
 
@@ -98,6 +100,12 @@ S6 & Fault handling & Detect a jam or failed grab and stop safely & Demonstrated
 \section{How a page turn works}
 
 The key idea came from testing (Section 11.1). A 20 mm suction cup placed on a flat page lifts 15 to 20 pages at once, because paper is porous and the pages pack tightly together. If the top page is first pushed into a hump, the same cup lifts exactly one page. So the grabber has a sprung rubber roller next to the cup: the roller presses on the page and drags it toward the spine, the top sheet buckles upward, and only that buckle reaches the cup.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{turn-sequence.jpg}
+\caption{One turn, from the front: (a) the grabber lands on the right-hand page, (b) the page is lifted by the cup, (c) the arm sweeps it over the spine, (d) the page lies on the left and the camera has read the new page numbers (410, 411) on the panel.}
+\end{figure}
 
 The Jetson runs a turn as nine stages, waiting for the Mega to finish each move before starting the next (\texttt{host/\allowbreak{}arm\_host/\allowbreak{}page\_turn.py}):
 
@@ -173,6 +181,18 @@ The models are in \href{https://github.com/whaleprinter/ECE459-Project/blob/main
 
 \begin{figure}[H]
 \centering
+\includegraphics[width=0.9\linewidth]{render-assembly.jpg}
+\caption{Fusion 360 render of the whole machine: the plywood base, the printed cradle mounts (light blue), the limit-switch posts (red), the V-shaped acrylic platform, and the arm with the grabber at its end}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.45\linewidth]{machine-build.jpg}
+\caption{The machine during the build, before the grabber and wiring were finished}
+\end{figure}
+
+\begin{figure}[H]
+\centering
 \includegraphics[width=0.9\linewidth]{cad-assembly-exploded.png}
 \caption{Exploded assembly with its parts list (assembly drawing, sheet 1)}
 \end{figure}
@@ -205,7 +225,19 @@ Soft limits after homing: θ 2° to 140°, r 4 mm to 193.5 mm.
 
 \end{itemize}
 
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{camera-mast.jpg}
+\caption{The camera at the top of the wooden mast, looking down on the book}
+\end{figure}
+
 \subsection{Pivot and θ drive}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{render-arm.jpg}
+\caption{Render of the pivot: the θ motor in its printed mount drives the 96-tooth gear through a 13-tooth pinion; the arm, slide and grabber run up to the left}
+\end{figure}
 
 \begin{figure}[H]
 \centering
@@ -247,12 +279,30 @@ Soft limits after homing: θ 2° to 140°, r 4 mm to 193.5 mm.
 
 \end{itemize}
 
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{machine-top.jpg}
+\caption{The arm from above, reaching over the open book; the lead screw and the red bearing hub are at the near end}
+\end{figure}
+
 \subsection{Page grabber}
 
 \begin{figure}[H]
 \centering
+\includegraphics[width=0.9\linewidth]{render-grabber.jpg}
+\caption{Render of the final grabber: the roller on its swing arm, the touch switch behind it, and the spring-buffered suction cup}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.6\linewidth]{grabber-closeup.jpg}
+\caption{The final grabber on the machine: the swing arm and spring, the roller, the cup on its threaded stem, and the vacuum tube}
+\end{figure}
+
+\begin{figure}[H]
+\centering
 \includegraphics[width=0.6\linewidth]{grabber-roller.jpg}
-\caption{The grabber: the roller on its sprung swing arm, the touch switch and the cup}
+\caption{An earlier grabber, with the roller and the touch switch}
 \end{figure}
 
 The grabber is a 3D-printed tool plate that bolts to the end of the boom (arm drawing, sheets 8 and 9):
@@ -663,6 +713,18 @@ The main screen has six views (Run, Arm, Turn, Camera, Results, System) with the
 \caption{The Turn view}
 \end{figure}
 
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{keypad-panel.jpg}
+\caption{The number pad and the HDMI panel, showing the menu}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{panel-switch-test.jpg}
+\caption{The switch test on the panel: each switch's port, state and press count}
+\end{figure}
+
 \subsection{A session}
 
 A session cycles: \textbf{turn, settle (2 s), capture, read, wait}. The timer starts once the page has landed. When the camera reports something a person must decide (no book, no turn, extra sheets turned, the book out of place, a failed turn, three unsure readings in a row, a Mega restart, a lost link), the session holds and both screens ask the same question. Pause takes effect between turns, because the Mega cannot pause mid-move. Finish saves the PDF to \texttt{\textasciitilde{}/\allowbreak{}Documents/\allowbreak{}Scans/\allowbreak{}<name>.pdf}, never overwriting.
@@ -715,6 +777,12 @@ An \textbf{Arducam 16 MP} USB camera (Sony IMX298, UVC, USB 2.0). It streams MJP
 \item The camera is mounted upside down; the live view is turned 180° in software.
 
 \end{itemize}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{panel-camera-view.jpg}
+\caption{The Camera view on the HDMI panel, with the detected pages outlined}
+\end{figure}
 
 \subsection{Pipeline}
 
@@ -812,6 +880,8 @@ The operating details for each step are in \href{https://github.com/whaleprinter
 \item \textbf{Fault tests demonstrated:} emergency stop mid-turn (arm stops, pump off, stop stays latched); a limit switch pressed by hand or unplugged mid-move (stops, un-homes, refuses moves); a stall onto the home switch (pump off, turn cancelled, r in, θ re-homed, back to rest); the book moved out of reach (search gives up, pump off, back to rest); extra or missed turns (the camera flags them and the session asks); a Mega reset (it refuses every move until homed).
 
 \end{itemize}
+
+The videos in \href{https://github.com/whaleprinter/ECE459-Project/blob/main/docs/videos}{\texttt{docs/\allowbreak{}videos}} show these runs.
 
 \textcolor{red!70!black}{[TBD: per-book results (S2), damage counts (S4) and the number of validation turns (S5).]}
 

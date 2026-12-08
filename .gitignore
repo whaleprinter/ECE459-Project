@@ -29,3 +29,6 @@ fp-info-cache
 # Raw STEP exports: the zipped copies next to them are committed
 # (the assembly is 102 MB, over GitHub's 100 MB file limit)
 hardware/cad/*.step
+
+# Original 4K phone videos and photos (too large for GitHub; compressed copies are in docs/videos and docs/images)
+New Photos:Videos/

@@ -32,7 +32,9 @@ Turning the pages of a heavy textbook is a real barrier for someone with limited
 
 The book lies open in a V-shaped acrylic cradle. A polar arm pivots about an axis parallel to the book's spine. A lead-screw slide runs along the arm and carries a page grabber on a boom. For each turn the arm lowers onto the right-hand page until a switch on the grabber trips, rolls the top page into a hump, picks up only that hump with a small suction cup, sweeps it over the spine and lets go of it on the left. An overhead camera reads the printed page numbers to check that exactly one sheet turned, and adds each spread to the session's PDF.
 
-![The page turner during the build. The arm pivots at the right, the book sits in the blue cradle on the acrylic platform, and the camera looks down from the wooden mast.](images/machine-build.jpg)
+![The page turner partway through a turn. The arm pivots behind the book, the book sits in the V cradle on the acrylic platform, and the HDMI panel in front shows the session.](images/hero.jpg)
+
+Videos of the machine running are in [`docs/videos`](videos): a session turning pages on its own, a longer session with the camera, a turn stepped through from the keypad, the switch test, the camera and the diagnostics screen.
 
 **Final results** (Section 10): the grabber picked up exactly one page almost every time, and a full turn takes about 20 s from rest to rest. The time is set by software speed limits that can be tuned.
 
@@ -50,6 +52,8 @@ The book lies open in a V-shaped acrylic cradle. A polar arm pivots about an axi
 ## 2. How a page turn works
 
 The key idea came from testing (Section 11.1). A 20 mm suction cup placed on a flat page lifts 15 to 20 pages at once, because paper is porous and the pages pack tightly together. If the top page is first pushed into a hump, the same cup lifts exactly one page. So the grabber has a sprung rubber roller next to the cup: the roller presses on the page and drags it toward the spine, the top sheet buckles upward, and only that buckle reaches the cup.
+
+![One turn, from the front: (a) the grabber lands on the right-hand page, (b) the page is lifted by the cup, (c) the arm sweeps it over the spine, (d) the page lies on the left and the camera has read the new page numbers (410, 411) on the panel.](images/turn-sequence.jpg)
 
 The Jetson runs a turn as nine stages, waiting for the Mega to finish each move before starting the next (`host/arm_host/page_turn.py`):
 
@@ -104,6 +108,10 @@ The whole machine was modeled in Fusion 360 before anything was built, including
 
 The models are in [`hardware/cad`](../hardware/cad): `page-turner-assembly.f3z` (the whole machine), `arm.f3z` (the arm alone), STEP exports of both (zipped) and two drawing sets (`page-turner-assembly-drawing.pdf`, 16 sheets; `arm-drawing.pdf`, 9 sheets). All dimensions below are from those drawings.
 
+![Fusion 360 render of the whole machine: the plywood base, the printed cradle mounts (light blue), the limit-switch posts (red), the V-shaped acrylic platform, and the arm with the grabber at its end](images/render-assembly.jpg)
+
+![The machine during the build, before the grabber and wiring were finished](images/machine-build.jpg)
+
 ![Exploded assembly with its parts list (assembly drawing, sheet 1)](images/cad-assembly-exploded.png)
 
 ### 4.1 Coordinates
@@ -121,7 +129,11 @@ Soft limits after homing: θ 2° to 140°, r 4 mm to 193.5 mm.
 - **Camera mast:** a wooden upright behind the arm with a printed arm reaching over the book. The camera is mounted upside down (the software turns the image).
 - **Measured cradle geometry:** the two cradle plates meet about 25 mm (1 in) below the pivot axis, directly beneath it.
 
+![The camera at the top of the wooden mast, looking down on the book](images/camera-mast.jpg)
+
 ### 4.3 Pivot and θ drive
+
+![Render of the pivot: the θ motor in its printed mount drives the 96-tooth gear through a 13-tooth pinion; the arm, slide and grabber run up to the left](images/render-arm.jpg)
 
 ![Arm assembly, exploded (arm drawing, sheet 1)](images/cad-arm-exploded.png)
 
@@ -141,9 +153,15 @@ Soft limits after homing: θ 2° to 140°, r 4 mm to 193.5 mm.
 - **Travel:** 4 to 193.5 mm. There is a switch only at the inner end. After the arm was lengthened by about 50 mm, the outer soft limit was measured by jogging out to a safe stop at 193.97 mm and taking 0.5 mm off.
 - **Boom:** the carriage carries a printed boom that hangs about 252 mm below the slide (arm drawing, sheet 2). Its end face has threaded inserts, so the grabber's tool plate can be swapped without taking the arm apart.
 
+![The arm from above, reaching over the open book; the lead screw and the red bearing hub are at the near end](images/machine-top.jpg)
+
 ### 4.5 Page grabber
 
-![The grabber: the roller on its sprung swing arm, the touch switch and the cup](images/grabber-roller.jpg)
+![Render of the final grabber: the roller on its swing arm, the touch switch behind it, and the spring-buffered suction cup](images/render-grabber.jpg)
+
+![The final grabber on the machine: the swing arm and spring, the roller, the cup on its threaded stem, and the vacuum tube](images/grabber-closeup.jpg)
+
+![An earlier grabber, with the roller and the touch switch](images/grabber-roller.jpg)
 
 The grabber is a 3D-printed tool plate that bolts to the end of the boom (arm drawing, sheets 8 and 9):
 
@@ -404,6 +422,10 @@ The main screen has six views (Run, Arm, Turn, Camera, Results, System) with the
 
 ![The Turn view](images/ui-turn.jpg)
 
+![The number pad and the HDMI panel, showing the menu](images/keypad-panel.jpg)
+
+![The switch test on the panel: each switch's port, state and press count](images/panel-switch-test.jpg)
+
 ### 7.4 A session
 
 A session cycles: **turn, settle (2 s), capture, read, wait**. The timer starts once the page has landed. When the camera reports something a person must decide (no book, no turn, extra sheets turned, the book out of place, a failed turn, three unsure readings in a row, a Mega restart, a lost link), the session holds and both screens ask the same question. Pause takes effect between turns, because the Mega cannot pause mid-move. Finish saves the PDF to `~/Documents/Scans/<name>.pdf`, never overwriting.
@@ -442,6 +464,8 @@ An **Arducam 16 MP** USB camera (Sony IMX298, UVC, USB 2.0). It streams MJPEG at
 - Autofocus hunts and settles badly on a page, so focus is manual. **Calibrate book** sweeps the focus and locks it, aiming at the bands along the top and bottom of each page where the numbers are, because a curved spread puts its edges at a different depth than its middle.
 - Exposure, gain and white balance are locked at calibration through V4L2 controls. Left on auto, the camera darkens the whole scene as soon as the white book is in view.
 - The camera is mounted upside down; the live view is turned 180° in software.
+
+![The Camera view on the HDMI panel, with the detected pages outlined](images/panel-camera-view.jpg)
 
 ### 8.2 Pipeline
 
@@ -504,6 +528,8 @@ The operating details for each step are in [GUIDE.md](GUIDE.md).
 - **Positioning:** θ calibrated to 0.9917 of the design value; r matched the design value exactly. Homing on both axes is repeatable, and every switch port passes the switch test.
 - **Page reading:** on the self-test, position correct 30/30 and events 29/30. On real frames with about 7 px numbers, told the starting page, the reader confirmed the page 5/5.
 - **Fault tests demonstrated:** emergency stop mid-turn (arm stops, pump off, stop stays latched); a limit switch pressed by hand or unplugged mid-move (stops, un-homes, refuses moves); a stall onto the home switch (pump off, turn cancelled, r in, θ re-homed, back to rest); the book moved out of reach (search gives up, pump off, back to rest); extra or missed turns (the camera flags them and the session asks); a Mega reset (it refuses every move until homed).
+
+The videos in [`docs/videos`](videos) show these runs.
 
 [TBD: per-book results (S2), damage counts (S4) and the number of validation turns (S5).]
 

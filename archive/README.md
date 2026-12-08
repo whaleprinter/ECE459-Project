@@ -10,7 +10,7 @@ Older material, kept so the history of the project is still there. Nothing in he
 | [`report-drafts/`](report-drafts) | An earlier draft of the course report and a snapshot of the book-camera code taken while writing it. |
 | [`pcb-backups/`](pcb-backups) | KiCad's automatic backups of the Mega Shield, the board from before it was renamed (3 November 2026), the old project files and an empty schematic left over from the first layout. |
 | [`pcb_test_early/`](pcb_test_early) | The first shield test sketch. Superseded by `firmware/pcb_test_limit_switches`. |
-| [`photos-full-res/`](photos-full-res) | The full-resolution originals of the build photos in `docs/images`. |
+| [`photos-full-res/`](photos-full-res) | The full-resolution originals of the photos and Fusion renders in `docs/images` (location data removed). The 4K originals of the videos in `docs/videos` are not in the repository. |
 | [`third-party/`](third-party) | **Third-party material, not ours**: see below. |
 
 ## Third-party material

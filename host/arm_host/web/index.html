@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en" data-client="main">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page turner</title>
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body class="pt">
+<div class="shell">
+  <aside class="identity">
+    <button class="stop" id="stop" aria-label="Emergency stop"><span id="stopText">Emergency stop</span></button>
+    <button class="btn warn" id="release" hidden>Release stop</button>
+    <div class="title-v">Page turner</div>
+    <nav class="nav" aria-label="Views">
+      <button class="nav-link" data-go="run"><span>Run</span></button>
+      <button class="nav-link" data-go="arm"><span>Arm</span></button>
+      <button class="nav-link" data-go="turn"><span>Turn</span></button>
+      <button class="nav-link" data-go="camera"><span>Camera</span></button>
+      <button class="nav-link" data-go="results"><span>Results</span></button>
+      <button class="nav-link" data-go="system"><span>System</span></button>
+    </nav>
+    <div class="stack">
+      <button class="nav-link" id="popout"><span>Pop out console</span></button>
+      <label class="check" style="font-size: 18px;"><input type="checkbox" id="consoleOn"> Console screen on</label>
+    </div>
+    <button class="toggle" id="theme" aria-label="Switch light or dark">☾</button>
+  </aside>
+
+  <main class="stack">
+    <p class="view-note" id="note" role="status"></p>
+
+    <!-- RUN -->
+    <section class="stack" data-view="run">
+      <h1 class="headline" id="head">Connecting.</h1>
+      <p class="prose" id="sub" style="margin-top: 14px; max-width: 760px;"></p>
+      <div class="steps sec-s" id="steps"></div>
+      <div class="alert sec-s" id="attention" hidden>
+        <div class="row" id="attActions"></div>
+      </div>
+      <div class="row sec-s" id="doubtRow" hidden><button class="btn primary" id="positionOk">The position is right</button><a href="#arm">Check it under Arm</a></div>
+      <div class="cols sec-s">
+        <figure>
+          <img class="live" id="runLive" alt="Live overhead view of the book">
+          <figcaption class="caption" id="runCaption">Live view</figcaption>
+        </figure>
+        <div class="stack">
+          <div class="row-end" style="justify-content: space-between;">
+            <div><p class="label">Left and right page</p><p class="numeral" id="spread">—</p></div>
+            <div><p class="label">Next turn</p><p class="numeral" id="count">—</p></div>
+          </div>
+          <div class="bar" style="margin-top: 18px;"><div id="countBar" style="width: 0"></div></div>
+          <div class="row sec-s">
+            <button class="btn primary grow" id="sessStart">Start</button>
+            <button class="btn primary grow" id="sessPause" hidden>Pause</button>
+            <button class="btn grow" id="sessNext">Next page</button>
+            <button class="btn grow" id="turnPage" title="Turns the page with the arm now. In a session it is then captured.">Turn page</button>
+            <button class="btn grow" id="sessFinish">Finish</button>
+          </div>
+          <div class="row-end sec-s">
+            <label class="field" style="width: 118px;">Seconds a page<input type="number" id="interval" value="45" min="5"></label>
+            <label class="field" style="width: 60px;">Sheets<input type="number" id="sheets" value="1" min="1"></label>
+            <label class="check"><input type="checkbox" id="timerOn" checked> Timer on</label>
+            <label class="check" title="On: Next page and the timer turn pages with the arm. Off: you turn them by hand and Next page captures."><input type="checkbox" id="turnsArm"> Turn pages with the arm</label>
+          </div>
+          <div class="row-end" id="handRow" hidden style="margin-top: 14px;">
+            <label class="field" style="width: 190px;">Sheets turned by hand<input type="number" id="handSheets" value="0"></label>
+          </div>
+        </div>
+      </div>
+      <div class="cols sec">
+        <section>
+          <h2 class="h-title">This session</h2>
+          <div class="row-end" style="margin-bottom: 18px;">
+            <label class="field grow" style="flex-basis: 180px;">Name<input id="sName"></label>
+            <label class="field" style="width: 96px;">Starting p.<input type="number" id="sFirst" placeholder="Camera" title="Leave blank: the camera reads the page number"></label>
+            <label class="field" style="width: 80px;">Last p.<input type="number" id="sLast"></label>
+          </div>
+          <p class="note" id="doneText" style="margin-bottom: 8px;"></p>
+          <p class="note" id="savedText" style="margin-bottom: 8px;" hidden></p>
+          <div class="bar" style="margin-bottom: 18px;"><div id="doneBar" style="width: 0"></div></div>
+          <div id="turns"></div>
+        </section>
+        <section>
+          <h2 class="h-title">Before a turn</h2>
+          <dl class="kv">
+            <dt>Turns</dt><dd id="pMode">—</dd>
+            <dt>Arm</dt><dd id="pArm">—</dd>
+            <dt>Position</dt><dd id="pPos">—</dd>
+            <dt>Camera</dt><dd id="pCam">—</dd>
+            <dt>Console</dt><dd id="pCon">—</dd>
+            <dt>Disk</dt><dd id="pDisk">—</dd>
+          </dl>
+          <p class="note" style="margin-top: 18px;">Pause holds after the current turn and capture. To stop in the middle of a turn, use the emergency stop.</p>
+        </section>
+      </div>
+    </section>
+
+    <!-- ARM -->
+    <section class="stack" data-view="arm" hidden>
+      <h1 class="headline" id="armHead">The arm.</h1>
+      <p class="prose" id="armSub" style="margin-top: 14px; max-width: 760px;"></p>
+      <div class="cols sec-s" style="grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);">
+        <section class="stack">
+          <div class="row" style="gap: 8px;">
+            <button class="btn small on" data-plot="polar">Real shape</button>
+            <button class="btn small" data-plot="joint">Joint θ, r</button>
+          </div>
+          <div class="row" style="gap: 8px; margin-top: 8px;">
+            <button class="btn small on" data-tool="click" title="Each click adds a point; the arm goes there in a straight X/Y line">Click points</button>
+            <button class="btn small" data-tool="free" title="Drag to draw; the stroke is simplified to as few points as it needs">Freehand</button>
+            <button class="btn small" data-tool="theta" title="The next point keeps the last point's r">θ only</button>
+            <button class="btn small" data-tool="r" title="The next point keeps the last point's θ">r only</button>
+            <button class="btn small" data-tool="axis" title="Snaps to θ only or r only, whichever is nearer">Axis snap</button>
+          </div>
+          <canvas id="cv" style="margin-top: 14px;" aria-label="Reach of the arm from above, with the drawn path and where the arm is now"></canvas>
+          <p class="note" id="coords">Move over the drawing</p>
+          <div class="row-end sec-s">
+            <label class="check" title="Splits X/Y segments to stay within 0.2 mm of the straight line"><input type="checkbox" id="straight" checked> Straight lines in X/Y</label>
+            <label class="field" style="width: 90px;">R0, mm<input type="number" id="r0" step="1"></label>
+            <label class="field" style="width: 90px;">Size, mm<input type="number" id="size" value="40" step="1"></label>
+          </div>
+          <div class="row" style="gap: 8px; margin-top: 8px;">
+            <button class="btn small" data-shape="square">Square</button>
+            <button class="btn small" data-shape="circle">Circle</button>
+            <button class="btn small" data-shape="zigzag">Zigzag</button>
+            <button class="btn small" data-shape="spiral">Spiral</button>
+            <span class="grow"></span>
+            <button class="btn small" id="undo">Undo</button>
+            <button class="btn small" id="clear">Clear</button>
+          </div>
+          <div class="row" style="margin-top: 14px;">
+            <div class="bar grow" style="flex-basis: 160px; width: auto;"><div id="progress" style="width: 0"></div></div>
+            <span class="note" id="progressText"></span>
+            <span class="note" id="summary"></span>
+            <button class="btn primary" id="run" data-move>Run path</button>
+          </div>
+          <h2 class="h-title sec">Points</h2>
+          <label class="note" for="pts">θ degrees, r mm. A trailing j marks a θ-only or r-only segment.</label>
+          <textarea id="pts" spellcheck="false"></textarea>
+          <div class="row" style="margin-top: 8px;"><button class="btn small" id="apply">Apply text</button><button class="btn small" id="save">Download .csv</button></div>
+        </section>
+        <section class="stack">
+          <h2 class="h-title">Mega</h2>
+          <dl class="kv">
+            <dt>State</dt><dd id="megaState">—</dd>
+            <dt>Homed</dt><dd id="mHomed">—</dd>
+            <dt>Position</dt><dd id="mPos">—</dd>
+            <dt>Queue</dt><dd id="mQueue">—</dd>
+            <dt>Speed</dt><dd id="mSpeed">—</dd>
+            <dt>Alarm</dt><dd id="mAlarm">—</dd>
+            <dt>Switches</dt><dd id="mLimits">—</dd>
+            <dt>Limits</dt><dd id="mCfg">—</dd>
+            <dt>Firmware</dt><dd id="mFw">—</dd>
+            <dt>Last event</dt><dd id="mEvent">—</dd>
+          </dl>
+          <p class="note" id="mWarn" style="margin-top: 8px; color: var(--accent);"></p>
+          <h2 class="h-title sec">Home</h2>
+          <div class="row" style="gap: 8px;">
+            <button class="btn small" id="homeAll" data-move title="r in to its switch first, then θ to its left switch">Both</button>
+            <button class="btn small" id="homeT" data-move>θ</button>
+            <button class="btn small" id="homeR" data-move title="r in to its switch at the inner end">r</button>
+            <button class="btn small" id="home" data-move title="θ and r just off their home switches">To start</button>
+            <button class="btn small" id="clearAlarm" data-move>Clear alarm</button>
+          </div>
+          <h3 class="h-sub sec-s">By hand</h3>
+          <p class="note" style="margin-bottom: 8px;">With the switches off, place the arm, type where it is, and confirm.</p>
+          <div class="row-end">
+            <label class="check" title="Untick to leave θ's homing as it is"><input type="checkbox" id="ovTOn" checked></label>
+            <label class="field" style="width: 70px;">θ<input type="number" id="ovT" step="0.1"></label>
+            <label class="check" title="Untick to leave r's homing as it is"><input type="checkbox" id="ovROn" checked></label>
+            <label class="field" style="width: 70px;">r<input type="number" id="ovR" step="0.1"></label>
+            <button class="btn small" id="setHomed" data-move>Set as homed</button>
+            <button class="btn small" id="switches" data-move>Switches off</button>
+          </div>
+          <h3 class="h-sub sec-s">θ maximum</h3>
+          <div class="row-end">
+            <label class="field" style="width: 80px;">Degrees<input type="number" id="tmax" step="0.1"></label>
+            <button class="btn small" id="setTmax" data-move>Set</button>
+            <button class="btn small" id="measure" data-move title="With θ homed, sweeps right to the θ max switch">Sweep max</button>
+            <button class="btn small" id="resetTmax" data-move>Code value</button>
+          </div>
+          <p class="note" id="sweepInfo" style="margin-top: 8px;"></p>
+          <h2 class="h-title sec">Motors</h2>
+          <p class="note" style="margin-bottom: 8px;">A motor that is off turns freely by hand and loses its homing. With θ off, nothing holds the arm up.</p>
+          <div class="row" style="gap: 8px;">
+            <button class="btn small" id="motT" data-move>θ off</button>
+            <button class="btn small" id="motR" data-move>r off</button>
+            <button class="btn small" id="motAll" data-move>Both off</button>
+          </div>
+          <p class="note" id="motInfo" style="margin-top: 8px;"></p>
+          <h2 class="h-title sec">Stall</h2>
+          <label class="check"><input type="checkbox" id="stallOn"> Restart on stall</label>
+          <p class="note" style="margin-top: 6px;">If θ stalls and the arm falls onto the θ min switch, the machine homes θ again (r keeps its homing) and goes back to rest, instead of stopping. A turn that was running is not retried. Gives up after 3 stalls in 10 minutes, or while the emergency stop is on.</p>
+          <p class="note" id="stallInfo" style="margin-top: 6px;"></p>
+          <h2 class="h-title sec">Park</h2>
+          <p class="note" style="margin-bottom: 8px;">Pump off, r out to its max, θ over to its max, then both motors off. The arm rests there without power. Turn the motors on and home before moving again.</p>
+          <div class="row" style="gap: 8px;">
+            <button class="btn small" data-park data-move>Park machine</button>
+            <span class="note" data-park-state></span>
+          </div>
+          <h2 class="h-title sec">Pump</h2>
+          <div class="row" style="gap: 8px;">
+            <button class="btn small" data-pump>Pump on</button>
+            <span class="note" data-pump-state>—</span>
+          </div>
+          <p class="note" style="margin-top: 8px;">Relay K101 on D4. The emergency stop and any alarm turn it off.</p>
+          <h2 class="h-title sec">Switch test</h2>
+          <p class="note" style="margin-bottom: 8px;">Tap each switch by hand. Nothing moves, and it works with the switches off. A switch passes once it has been seen pressed and released.</p>
+          <div class="swtest" id="swTest"></div>
+          <div class="row" style="margin-top: 10px; gap: 8px;"><button class="btn small" id="swReset">Reset counts</button><span class="note" id="swSummary"></span></div>
+          <h2 class="h-title sec">Move</h2>
+          <div class="row"><span class="label">Feed</span><input type="range" id="feed" min="5" max="100" step="5" value="100" aria-label="Feed percent"><span id="feedVal">100%</span></div>
+          <div class="jog" style="margin-top: 8px;">
+            <span>θ</span><button class="btn small" style="padding: 0;" data-jog="T,-10" data-move>−10°</button><button class="btn small" style="padding: 0;" data-jog="T,-1" data-move>−1°</button><button class="btn small" style="padding: 0;" data-jog="T,1" data-move>+1°</button><button class="btn small" style="padding: 0;" data-jog="T,10" data-move>+10°</button>
+            <span>r</span><button class="btn small" style="padding: 0;" data-jog="R,-10" data-move>−10</button><button class="btn small" style="padding: 0;" data-jog="R,-1" data-move>−1</button><button class="btn small" style="padding: 0;" data-jog="R,1" data-move>+1</button><button class="btn small" style="padding: 0;" data-jog="R,10" data-move>+10</button>
+          </div>
+          <div class="row-end sec-s">
+            <label class="check" title="Untick to leave θ where it is"><input type="checkbox" id="gTOn" checked></label>
+            <label class="field" style="width: 70px;">θ<input type="number" id="gT" value="0"></label>
+            <label class="check" title="Untick to leave r where it is"><input type="checkbox" id="gROn" checked></label>
+            <label class="field" style="width: 70px;">r<input type="number" id="gR" value="0"></label>
+            <button class="btn small" id="goto" data-move>Go</button>
+          </div>
+          <p class="note" style="margin-top: 6px;">Tick the axes to move: an unticked axis stays put and need not be homed. The jog buttons move one axis only.</p>
+          <h2 class="h-title sec">Tuning</h2>
+          <div class="tune">
+            <span></span><span class="label">Top</span><span class="label">Accel</span><span class="label">Start</span><span class="label">Corner</span>
+            <span>θ °/s</span><input class="input" type="number" data-tune="theta_speed" aria-label="θ top speed"><input class="input" type="number" data-tune="theta_accel" aria-label="θ acceleration"><input class="input" type="number" data-tune="theta_start" aria-label="θ start speed"><input class="input" type="number" data-tune="theta_jump" aria-label="θ corner jump">
+            <span>r mm/s</span><input class="input" type="number" data-tune="r_speed" aria-label="r top speed"><input class="input" type="number" data-tune="r_accel" aria-label="r acceleration"><input class="input" type="number" data-tune="r_start" aria-label="r start speed"><input class="input" type="number" data-tune="r_jump" aria-label="r corner jump">
+          </div>
+          <div class="row" style="margin-top: 14px; gap: 8px;"><button class="btn small" id="tuneSave" data-move>Save</button><button class="btn small" id="tuneReset" data-move>Code values</button></div>
+          <p class="note" style="margin-top: 8px;">Accel in °/s² and mm/s². Lower θ accel and corner jump if θ stalls.</p>
+        </section>
+      </div>
+    </section>
+
+    <!-- TURN -->
+    <section class="stack" data-view="turn" hidden>
+      <h1 class="headline" id="turnHead">The page turn.</h1>
+      <p class="prose" id="turnSub" style="margin-top: 14px; max-width: 760px;"></p>
+      <div class="cols sec-s turn-cols">
+        <section class="stack">
+          <canvas id="turnCv" aria-label="The page turn path: the stages, the search range and where the pump goes off, with where the arm is now"></canvas>
+          <p class="note" id="turnCoords">θ 0° on the left, 90° in the middle. Drag a numbered point to move it.</p>
+          <div class="legend">
+            <span><i class="sw travel"></i>Travel</span>
+            <span><i class="sw search"></i>Touch search</span>
+            <span><i class="sw suck"></i>Pump on</span>
+            <span><i class="sw off"></i>Pump off below this θ</span>
+            <span><i class="sw touch"></i>Last touch</span>
+          </div>
+          <div class="row sec-s" style="gap: 8px;">
+            <button class="btn primary" id="turnRun" data-move>Run turn</button>
+            <button class="btn" id="turnStep" data-move>Step through</button>
+            <button class="btn" id="turnRest" data-move>Go to rest</button>
+            <button class="btn" data-park data-move>Park machine</button>
+            <button class="btn" data-pump>Pump on</button>
+          </div>
+          <div class="row" id="turnStepRow" style="gap: 8px; margin-top: 14px;" hidden>
+            <button class="btn primary" id="turnNext">Next step</button>
+            <button class="btn" id="turnRestAll">Run the rest</button>
+            <button class="btn warn" id="turnAbort">Abort to rest</button>
+          </div>
+          <ol class="stages sec-s" id="turnStages"></ol>
+          <p class="note" id="turnEst" style="margin-top: 8px;"></p>
+          <h2 class="h-title sec">Last turns</h2>
+          <div id="turnHist"></div>
+        </section>
+        <section class="stack">
+          <div class="row" style="gap: 8px;">
+            <button class="btn small primary" id="turnSave">Save</button>
+            <button class="btn small" id="turnUndo">Undo changes</button>
+            <button class="btn small" id="turnDefaults">Defaults</button>
+            <span class="note" id="turnDirty"></span>
+          </div>
+          <div class="row" style="gap: 8px; margin-top: 8px; align-items: flex-end; flex-wrap: wrap;">
+            <label class="field" style="width: 220px;">Profile<select id="turnProfile"></select></label>
+            <button class="btn small" id="turnProfileLoad">Load</button>
+            <button class="btn small" id="turnProfileSaveAs">Save as profile…</button>
+            <button class="btn small" id="turnProfileDelete">Delete</button>
+          </div>
+          <label class="check" style="margin-top: 8px;"><input type="checkbox" id="turnUse"> Use for session turns</label>
+          <p class="note" id="turnProblems" style="margin-top: 8px; color: var(--accent);"></p>
+          <div id="turnForm" class="stack"></div>
+          <p class="note sec-s">Speeds are percent of the axis top speed (Tuning under Arm). The touch search itself never runs faster than 10°/s (set in the firmware), so it can stop dead on the switch. After the first touch, the search goes fast to a few degrees short of the last touch, then searches slowly from there. Run and Step save what is on screen first.</p>
+        </section>
+      </div>
+    </section>
+
+    <!-- CAMERA -->
+    <section class="stack" data-view="camera" hidden>
+      <h1 class="headline" id="camHead">The camera.</h1>
+      <p class="prose" style="margin-top: 14px; max-width: 760px;">Green marks the page block and red the gutter and corners. Calibrate again whenever the camera, cradle or light changes.</p>
+      <div class="cols sec-s">
+        <figure>
+          <img class="live" id="camLive" alt="Live camera view">
+          <div class="row" style="justify-content: center;"><label class="check"><input type="checkbox" id="overlay" checked> Show overlay</label></div>
+        </figure>
+        <section class="stack">
+          <h2 class="h-title">Read now</h2>
+          <p class="numeral" id="readNum" style="font-size: 56px;">—</p>
+          <p class="note" id="readText" style="margin: 8px 0 14px;"></p>
+          <div class="row-end">
+            <label class="field" style="width: 120px;">Expected left p.<input type="number" id="xp"></label>
+            <button class="btn small" id="read" data-cam>Read page numbers</button>
+          </div>
+          <p class="note" style="margin-top: 8px;">With no expected page this takes up to a minute and gives a short list, not an answer.</p>
+        </section>
+      </div>
+      <div class="cols sec">
+        <section>
+          <h2 class="h-title">Calibrate</h2>
+          <p class="note" style="margin-bottom: 14px;">Book open and flat, whole spread in view, arm parked clear.</p>
+          <div class="row-end">
+            <label class="field" style="width: 170px;">Orientation<select id="fl"><option value="auto">Auto</option><option value="up">Upright</option><option value="down">Upside down</option></select></label>
+            <label class="field" style="width: 130px;">Spread width, mm<input type="number" id="wmm"></label>
+          </div>
+          <div class="row" style="margin-top: 14px;">
+            <button class="btn primary" id="calBook" data-cam>Calibrate book</button>
+            <button class="btn" id="calBg" data-cam>Background, no book</button>
+          </div>
+          <p class="note" id="calOut" style="margin-top: 8px;"></p>
+        </section>
+        <section>
+          <h2 class="h-title">Setup check</h2>
+          <p class="note" style="margin-bottom: 14px;">Sweeps test exposures for about a minute. The live view pauses.</p>
+          <label class="field">Note<input id="tn" placeholder="black felt, lamp left"></label>
+          <div class="row"><label class="check"><input type="checkbox" id="ta" checked> Use the best settings</label><label class="check"><input type="checkbox" id="tf"> Full sweep, slower</label></div>
+          <div class="row" style="margin-top: 8px;"><button class="btn primary" id="tune" data-cam>Run test exposures</button><a href="/cam/tune" target="_blank" rel="noopener">Last report</a></div>
+          <div class="note" id="tuneOut" style="margin-top: 8px;"></div>
+        </section>
+      </div>
+    </section>
+
+    <!-- RESULTS -->
+    <section class="stack" data-view="results" hidden>
+      <h1 class="headline" id="resHead">Results.</h1>
+      <p class="prose" id="resSub" style="margin-top: 14px; max-width: 760px;"></p>
+      <div class="row sec-s" id="resSessions" style="gap: 8px;"></div>
+      <div class="thumbs sec-s" id="resThumbs"></div>
+      <div class="cols sec" id="resDetail" style="grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);" hidden>
+        <figure><img class="photo" id="selImg" alt="Selected page" style="max-height: 640px; object-fit: contain;"><figcaption class="caption" id="selCap"></figcaption></figure>
+        <section class="stack">
+          <h2 class="h-title" id="selTitle"></h2>
+          <dl class="kv">
+            <dt>Event</dt><dd id="selEvent"></dd>
+            <dt>Number</dt><dd id="selSrc"></dd>
+            <dt>Guesses</dt><dd id="selGuess"></dd>
+            <dt>Capture</dt><dd id="selTime"></dd>
+          </dl>
+          <h3 class="h-sub sec-s">Correct it</h3>
+          <div class="row-end">
+            <label class="field" style="width: 110px;">Printed page<input id="fix"></label>
+            <button class="btn small" id="saveFix">Save correction</button>
+            <button class="btn small" id="rescan" data-cam title="Open the book at this page first">Rescan this page</button>
+            <a id="rawLink" target="_blank" rel="noopener">Raw frame</a>
+          </div>
+          <p class="note" id="fixText" style="margin-top: 8px;"></p>
+          <h2 class="h-title sec">This session</h2>
+          <dl class="kv">
+            <dt>Captures</dt><dd id="resCaps"></dd>
+            <dt>PDF pages</dt><dd id="resPages"></dd>
+            <dt>To review</dt><dd id="resReview"></dd>
+            <dt>Corrections</dt><dd id="resFixes"></dd>
+          </dl>
+          <div class="row" style="margin-top: 14px; gap: 8px;">
+            <a class="btn primary small" id="openPdf" target="_blank" rel="noopener">Open PDF</a>
+            <a class="btn small" id="openFixed" target="_blank" rel="noopener" hidden>Open corrected PDF</a>
+            <button class="btn small" id="rebuild">Rebuild corrected PDF</button>
+            <button class="btn small" id="searchable">Make searchable PDF</button>
+            <button class="btn small" id="savePdf" title="Copies the PDF (the corrected one if there is one) to the scans folder on the Jetson">Save to scans folder</button>
+            <a class="btn small" id="openLog" target="_blank" rel="noopener">Download log</a>
+          </div>
+          <p class="note" style="margin-top: 8px;">The running PDF is never rewritten. A rebuild writes a new file from the saved pages.</p>
+        </section>
+      </div>
+      <section class="sec" id="resLogBox" hidden>
+        <h2 class="h-title">Log</h2>
+        <div id="resLog"></div>
+      </section>
+    </section>
+
+    <!-- SYSTEM -->
+    <section class="stack" data-view="system" hidden>
+      <h1 class="headline" id="sysHead">System.</h1>
+      <p class="prose" id="sysSub" style="margin-top: 14px; max-width: 760px;">Connecting resets the Mega, and it has to be set up again.</p>
+      <div class="row-end sec-s">
+        <label class="field" style="width: 220px;">Port<select id="port"></select></label>
+        <button class="btn small" id="connect" data-move>Connect</button>
+        <button class="btn small" id="disconnect" data-move>Disconnect</button>
+      </div>
+      <div class="cols sec">
+        <section>
+          <h2 class="h-title">Jetson</h2>
+          <dl class="kv">
+            <dt>Host</dt><dd id="jHost">—</dd>
+            <dt>Temperature</dt><dd id="jTemp">—</dd>
+            <dt>CPU</dt><dd id="jCpu">—</dd>
+            <dt>Memory</dt><dd id="jMem">—</dd>
+            <dt>Disk free</dt><dd id="jDisk">—</dd>
+            <dt>Uptime</dt><dd id="jUp">—</dd>
+            <dt>Addresses</dt><dd id="jAddr">—</dd>
+          </dl>
+        </section>
+        <section>
+          <h2 class="h-title">Link</h2>
+          <dl class="kv">
+            <dt>Port</dt><dd id="lPort">—</dd>
+            <dt>Lines</dt><dd id="lLines">—</dd>
+            <dt>Replies</dt><dd id="lReplies">—</dd>
+            <dt>Reply time</dt><dd id="lTime">—</dd>
+            <dt>Status age</dt><dd id="lAge">—</dd>
+            <dt>Mega restarts</dt><dd id="lBoots">—</dd>
+          </dl>
+        </section>
+      </div>
+      <section class="sec">
+        <h2 class="h-title">Log</h2>
+        <div class="log" id="log"></div>
+        <div class="row-end sec-s">
+          <label class="field grow" style="flex-basis: 260px;">Command to the Mega<input id="cmd" placeholder="T 30 R 5 F 50, P, I"></label>
+          <button class="btn small" id="send" data-move>Send</button>
+        </div>
+        <p class="note" style="margin-top: 8px;">Raw commands are refused while a session owns the arm.</p>
+      </section>
+    </section>
+  </main>
+</div>
+<script src="/web/shared.js"></script>
+<script src="/web/app.js"></script>
+<script src="/web/turn.js"></script>
+</body>
+</html>

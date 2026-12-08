@@ -1,0 +1,79 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.6in]{geometry}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{amssymb}
+
+\definecolor{dukeBlue}{rgb}{0.0, 0.0, 0.61}
+\definecolor{dukeRoyalBlue}{rgb}{0, 0.32549, 0.60784}
+\definecolor{dukeCopper}{rgb}{0.87451, 0.61569, 0.22353}
+
+\titleformat{\section}{\normalfont\large\bfseries\color{dukeBlue}}{}{0em}{}
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+\setlist{nosep, leftmargin=1.2em}
+\setlength{\parindent}{0pt}
+\pagestyle{empty}
+\newcommand{\who}[1]{\hfill{\normalsize\color{dukeCopper}\textbf{#1}}}
+\newcommand{\res}{\textcolor{dukeCopper}{[\,\underline{\hspace{1.4em}}\,]}}
+
+\begin{document}
+
+{\LARGE\bfseries\color{dukeBlue} Page Turner Demo Plan}\hfill {\small ECE 459 \textbullet\ Tue Dec 8, 9:00 a.m.}\\[1pt]
+{\small Roshan Sundaram \textbullet\ Lalitha Pingali \textbullet\ Amrita Ganeriwalla \hfill About 5 min \textbullet\ talking points, not a script}
+
+\section{1. System in action \who{Speaker A \textbullet\ $\sim$1 min}}
+\begin{itemize}
+  \item One-line pitch: puts a textbook on the cradle, turns pages one at a time, and scans each spread into a PDF.
+  \item Start a session (keypad \textbf{Enter}) and let it turn 2--3 pages. Point out each stage as it happens: lower until the roller-arm limit switch trips $\rightarrow$ bulge the page $\rightarrow$ suction picks up only the bulge $\rightarrow$ sweep over the spine $\rightarrow$ release.
+  \item Who does what: the Mega and our shield PCB run the motors, switches and pump; the Jetson runs the turn sequence, the camera and the interface.
+  \item End on the screen: the page numbers read and the scanned pages.
+\end{itemize}
+
+\section{2. Our specs, and a test for each \who{Speaker B \textbullet\ $\sim$2 min}}
+Lead-in: ``These are the specs from our proposal. We'll demo each one.'' Fill in the results tonight.
+
+\smallskip
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}l l >{\raggedright\arraybackslash}X l@{}}
+\toprule
+\textbf{Spec} & \textbf{Target} & \textbf{How we show it} & \textbf{Result} \\
+\midrule
+Turn time & $<$ 10 s per page & Time one live turn with a stopwatch. If it's over, say why: slow search and sweep traded for one-page reliability. & \res~s \\
+Book range & 7--8.5 in wide, 0.5--2 in thick & Swap in a second book of a different size and turn a page. & \res \\
+One page & $\geq$ 90\% single & Point to the session counts; the camera's page numbers confirm each turn live. & \res~\% \\
+No damage & 0 tears, $\leq$ 10\% marks & Show a page it just turned; quote marks seen over all turns. & \res \\
+Validation & 20 pages $\times$ 5 books & Say how many turns and books we actually ran, at the front, middle and back. & \res~turns \\
+\bottomrule
+\end{tabularx}
+
+\section{3. Fault tolerance \who{Speaker C \textbullet\ $\sim$2 min}}
+Theme: if the system isn't sure, it stops safely and waits for us. Pick the 3--4 that are most reliable tonight.
+
+\smallskip
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Fault} & \textbf{How we trigger it} & \textbf{What it does} \\
+\midrule
+Emergency stop & Press \textbf{0} mid-turn. & Arm stops, pump off. The stop stays latched until \textbf{.} is held for 2 s. \\
+Limit switch / broken wire & Press a $\theta$ switch by hand mid-move, or unplug one. & NC wiring: pressed, unplugged and cut all read as ``hit.'' Stops everything, un-homes the axis, refuses moves until cleared and re-homed. \\
+Restart on stall & Push or drop the arm onto its home switch. & Pump off, turn cancelled, r pulled in, $\theta$ re-homed, back to rest. Gives up after 3 stalls in 10 min. \\
+Book not in position & Slide the book out of reach, or out of the camera's view. & Search hits its give-up angle with no switch trip $\rightarrow$ pump off, slide in, rest. Camera holds the session if it can't find the book. \\
+Only one page & Turn two pages by hand, or block a turn. & Camera reads the page numbers, flags extra sheets or a missed turn, and holds the session to ask what to do. \\
+Mega reset & Power-cycle or reflash the Mega. & Forgets its position and refuses every move until the arm is homed again. \\
+\bottomrule
+\end{tabularx}
+
+\smallskip
+\textbf{Known limitation:} the stop is in software, so it depends on the Jetson and the USB link. Next step is a hardware switch that cuts the 12~V.
+
+\section{Before 9 a.m.}
+\begin{tabularx}{\textwidth}{@{}X X@{}}
+$\square$ Time a few turns with the demo profile & $\square$ Home the arm and calibrate the camera on the demo book \\
+$\square$ Pick the 2 books and pages that turn cleanly & $\square$ Test the emergency stop once \\
+$\square$ Rehearse each fault test; drop any that aren't reliable & $\square$ Fill in the Result column above \\
+\end{tabularx}
+
+\end{document}

@@ -1,0 +1,277 @@
+\documentclass[10pt]{article}
+
+% Packages
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{geometry}
+\usepackage{titlesec}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{sectsty}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{amssymb}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+
+% Duke colours
+\definecolor{dukeBlue}{rgb}{0.0, 0.0, 0.61}
+\definecolor{dukeRoyalBlue}{rgb}{0, 0.32549, 0.60784}
+\definecolor{dukeCopper}{rgb}{0.87451, 0.61569, 0.22353}
+\sectionfont{\color{dukeBlue}}
+\subsectionfont{\color{dukeRoyalBlue}}
+\subsubsectionfont{\color{dukeCopper}}
+\hypersetup{colorlinks, linkcolor={dukeBlue}, citecolor={dukeCopper}, urlcolor={dukeRoyalBlue}}
+
+% Layout: five pages
+\geometry{margin=0.75in}
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection}{0.8em}{}
+\titlespacing*{\section}{0pt}{8pt}{3pt}
+\titlespacing*{\subsection}{0pt}{5pt}{2pt}
+\setlist{itemsep=1pt, topsep=2pt, parsep=0pt}
+\captionsetup{font=small, skip=3pt}
+\setlength{\textfloatsep}{8pt}
+\setlength{\floatsep}{6pt}
+\setlength{\parskip}{3pt}
+\graphicspath{{../../docs/images/}}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries\color{dukeBlue} Automated Book Page Turner}\\[3pt]
+{\large ECE 459 Final Project Technical Report}\\[4pt]
+Roshan Sundaram \quad Lalitha Pingali \quad Amrita Ganeriwalla \hfill December 8, 2026\\[2pt]
+{\small Code, CAD, PCB and the full build report: \url{https://github.com/whaleprinter/ECE459-Project}}
+\end{center}
+
+%==================================================================
+\section{Purpose and Overview}
+%==================================================================
+
+Turning the pages of a heavy textbook is a real barrier for someone with limited hand mobility, and it is the slowest part of scanning a physical book. We built a machine that turns the pages of a hardcover textbook automatically, one page at a time, without damaging it, and scans each spread into a PDF.
+
+The machine is a polar arm that rotates about an axis parallel to the book's spine. A lead-screw slide runs along the arm and carries a page grabber on a boom: a sprung rubber roller and a small suction cup. For each turn the arm lowers onto the right-hand page until a switch on the grabber trips, rolls the page so it bulges up, picks up just that bulge with suction, sweeps it over the spine and releases it on the left. An overhead camera reads the printed page numbers to confirm each turn and adds each spread to the session's PDF. Table~\ref{tab:specs} lists our specifications and how the final machine did.
+
+\begin{figure}[!htb]
+\centering
+\begin{subfigure}[b]{0.235\textwidth}
+  \includegraphics[width=\textwidth]{machine-build.jpg}
+  \caption{The machine}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.36\textwidth}
+  \includegraphics[width=\textwidth]{grabber-bulge.jpg}
+  \caption{Page bulged under the cup}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.38\textwidth}
+  \includegraphics[width=\textwidth]{cad-assembly-iso.png}
+  \caption{Fusion 360 assembly}
+\end{subfigure}
+\caption{The page turner. The arm pivots on the right, the book lies in the V cradle on the acrylic platform, and the camera looks down from the wooden mast. The Jetson and the Mega with its shield sit under the platform.}
+\label{fig:machine}
+\end{figure}
+
+\begin{table}[!htb]
+\centering\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+\# & Specification & Target & Result \\
+\midrule
+S1 & Turn time & One page in under 10 s & About 20 s rest to rest; tunable in software \\
+S2 & Book range & Hard cover, 7--8.5 in wide, 0.5--2 in thick & \textit{[TBD]} \\
+S3 & Reliability & Exactly one page on $\geq$ 90\% of attempts & Almost 100\% single-page pickup \\
+S4 & Damage & No tears; $\leq$ 10\% of turns leave a mark & \textit{[TBD]} \\
+S5 & Validation & 20 pages from each of 5 books & \textit{[TBD]} \\
+S6 & Fault handling & Detect a jam or failed grab and stop safely & Met: see Section 5 \\
+\bottomrule
+\end{tabular}
+\caption{Specifications from our proposal, and results.}
+\label{tab:specs}
+\end{table}
+
+%==================================================================
+\section{System Architecture}
+%==================================================================
+
+We split the work across two computers (Figure~\ref{fig:arch}). The \textbf{Arduino Mega 2560}~\cite{mega} owns everything that has to happen on a fixed time base: step pulses, limit switches, homing, the page search and the pump relay. The \textbf{Seeed reComputer J1010}~\cite{j1010}, a Jetson Nano~4~GB, owns everything that needs an operating system: the page-turn sequence, the operator interface, the camera and the scan PDF. Linux cannot produce clean step pulses, and the Mega has no room for a camera pipeline or a web server. They talk over USB serial at 115\,200 baud with a line protocol, and the same cable powers the Mega's logic.
+
+\begin{figure}[!htb]
+\centering
+\begin{tikzpicture}[
+  scale=0.82, transform shape,
+  font=\footnotesize,
+  blk/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, line width=0.6pt},
+  comp/.style={blk, draw=dukeBlue, fill=dukeBlue!6},
+  mcu/.style={blk, draw=dukeRoyalBlue, fill=dukeRoyalBlue!8},
+  hw/.style={blk, draw=dukeCopper, fill=dukeCopper!10},
+  pw/.style={blk, draw=red!60!black, fill=red!5},
+  arr/.style={-{Stealth[length=4pt]}, line width=0.6pt},
+  bi/.style={{Stealth[length=4pt]}-{Stealth[length=4pt]}, line width=0.6pt},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}
+]
+\node[comp, minimum width=5.4cm, minimum height=1.9cm] (jet) {\textbf{Jetson reComputer J1010}\\web app, page-turn sequencer,\\stop latch, session, book camera};
+\node[comp, left=1.9cm of jet, minimum width=2.6cm] (mac) {\textbf{Operator laptop}\\browser};
+\node[hw, right=1.4cm of jet, minimum width=2.6cm] (cam) {\textbf{16 MP USB camera}\\overhead};
+\node[hw, above=0.15cm of cam, minimum width=2.6cm] (hdmi) {\textbf{HDMI display}\\keypad panel};
+\node[hw, below=0.15cm of cam, minimum width=2.6cm] (keys) {\textbf{USB keypad}\\runs the machine};
+\node[mcu, below=1.1cm of jet, minimum width=5.4cm] (mega) {\textbf{Arduino Mega 2560}\\25 kHz step timer, 31-move planner,\\homing, limits, page search, pump};
+\node[hw, below left=0.9cm and -1.2cm of mega, minimum width=2.6cm] (drv) {\textbf{2$\times$ A4988}\\on the Mega Shield};
+\node[hw, below right=0.9cm and -1.2cm of mega, minimum width=2.6cm] (sw) {\textbf{Switches}\\$\theta$ min, $\theta$ max,\\$r$ min, roller arm};
+\node[hw, below=0.4cm of drv, xshift=-1.6cm] (mt) {\textbf{$\theta$ stepper}\\13T:96T gears};
+\node[hw, below=0.4cm of drv, xshift=1.6cm] (mr) {\textbf{$r$ stepper}\\8 mm lead screw};
+\node[hw, right=1.3cm of sw] (relay) {\textbf{Relay K101}\\on the shield};
+\node[hw, below=0.6cm of relay] (pump) {\textbf{Vacuum pump}\\12 V D2028B};
+\node[pw, below=0.9cm of sw, xshift=-0.5cm] (psu) {\textbf{12 V supply}\\barrel jack};
+\draw[bi] (mac) -- node[lbl, above, align=center]{HTTP over\\USB-C} (jet);
+\draw[arr] (jet.east |- hdmi) -- node[lbl, above]{HDMI} (hdmi);
+\draw[arr] (cam) -- node[lbl, above]{USB} (jet.east |- cam);
+\draw[arr] (keys) -- node[lbl, above]{USB} (jet.east |- keys);
+\draw[bi] (jet) -- node[lbl, right, align=left]{USB: serial (115\,200 baud)\\and 5 V power to the Mega} (mega);
+\draw[arr] (mega) -- node[lbl, left, pos=0.4]{STEP, DIR, EN, MS1--3} (drv);
+\draw[arr] (sw) -- node[lbl, right, pos=0.4]{GPIO (RC filtered)} (mega);
+\draw[arr] (mega.east) -| node[lbl, above, pos=0.25]{D4} (relay.north);
+\draw[arr] (drv) -- (mt);
+\draw[arr] (drv) -- (mr);
+\draw[arr, red!60!black] (psu.west) -- ++(-1.0,0) |- node[lbl, pos=0.75, above, text=red!60!black]{12 V VMOT} (drv.east);
+\coordinate (pmid) at ($(sw.east)!0.5!(relay.west)$);
+\draw[arr, red!60!black] (psu.east) -| node[lbl, pos=0.25, below, text=red!60!black]{12 V} (pmid) -- (relay.west);
+\draw[arr, red!60!black] (relay) -- node[lbl, right, text=red!60!black]{switched 12 V} (pump);
+\end{tikzpicture}
+\caption{System architecture. Blue blocks run our software; copper blocks are hardware; red blocks are power.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Embedded Controller and Sensors}
+
+The Mega runs one sketch. A Timer~1 interrupt at 25~kHz steps both axes together (up to 12\,500 steps/s each). It queues up to 31 moves and plans trapezoidal speed profiles across the whole queue, so a path of many short segments runs as one smooth motion. Speed limits can be changed over serial and are saved in EEPROM. The $\theta$ axis is a NEMA~17 driving a 13-tooth pinion into a 96-tooth gear on the arm axle (7.38:1, 65 microsteps per degree at 1/16 stepping); the $r$ axis is a NEMA~17 on an 8~mm-lead screw (200 microsteps per mm at 1/8). The working limits are $\theta$ 2--140$^\circ$ and $r$ 4--193.5~mm, at up to 30$^\circ$/s and 40~mm/s.
+
+\textbf{Limit switches.} Both ends of the $\theta$ sweep and the inner end of the slide have a normally closed microswitch to ground. Homing drives each axis into its switch, backs off, touches it again slowly and pulls off 2$^\circ$ or 4~mm. Nothing moves until its axis is homed.
+\textbf{Page search.} The roller sits on a sprung swing arm that closes a switch when the roller lands on the page. The \texttt{TOUCH} command moves toward a target and stops within about 1~ms of that switch closing, then reports where. This gives the height of the page stack wherever the arm comes down, with no separate distance sensor.
+\textbf{Pump.} A 12~V diaphragm pump connects to the cup through one tube with no valve. When the pump stops, the cup vents through it, which releases the page.
+
+\subsection{Host Software and Operator Interface}
+
+The Jetson runs Ubuntu~18.04 and Python~3.6 with no internet connection, so the app uses only the standard library. A \textbf{page-turn sequencer} runs the turn as nine stages (lift, approach, page search, bulge, pump on, sweep, pump off, slide out, rest), placing the bulge and sweep from where the roller actually found the page. A \textbf{supervisor} sits in front of every motion request: it holds the stop latch, gives the arm to one screen at a time, and runs the session (turn, settle, capture, read). The \textbf{book camera}, an Arducam 16~MP, runs in a separate process: it finds the open book and gutter with OpenCV~\cite{opencv}, reads the page numbers with Tesseract~\cite{tesseract} and a small template matcher for numbers only 7~px tall, flags turns that moved zero or several sheets, and appends each spread to the session PDF.
+
+The operator uses a browser on a laptop plugged into the Jetson (Figure~\ref{fig:ui}): Run, Arm, Turn, Camera, Results and System views, with the emergency stop in the same place on each. A USB number pad and an HDMI screen on the Jetson run the whole machine without the laptop: 0 is the stop on every screen.
+
+\begin{figure}[!htb]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+  \includegraphics[width=\textwidth]{ui-turn.jpg}
+  \caption{Turn view: the nine stages on a polar plot}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+  \includegraphics[width=\textwidth]{ui-arm.jpg}
+  \caption{Arm view: status, homing, jogging, test paths}
+\end{subfigure}
+\caption{The operator interface.}
+\label{fig:ui}
+\end{figure}
+
+%==================================================================
+\section{Mechanical Design and Physical Hardware}
+\label{sec:design}
+%==================================================================
+
+We designed the whole machine as one Fusion 360 assembly before building it, including the bought parts, so fits, clearances and the arm's full sweep over the book were checked before anything was cut or printed. The custom parts were 3D printed in PETG on a Bambu Lab X1C (cradle mounts, motor mount, switch posts, carriage, boom, camera arm and the whole grabber); the arm plates and book platform are laser-cut acrylic, and the base and camera mast are wood. Printing in-house let us change the grabber, print it and test it on a real book the same day.
+
+\textbf{Arm and pivot.} The arm is two acrylic plates held apart by standoffs, with the slide motor between them. It clamps through goBILDA~\cite{gobilda} hubs to an 8~mm REX axle running in flanged bearings in two goBILDA U-channel uprights. Bought parts carry every load (axle, bearings, hubs, gear, rail); everything else is printed. \textbf{Slide.} An MGN12H rail and an 8~mm lead screw drive the carriage; a lead screw fits inside the arm and resists back-driving better than a belt. \textbf{Grabber.} A printed tool plate on the end of the boom carries a 38~mm printer pickup roller on a spring-loaded swing arm, the touch switch, and a 20~mm spring-buffered silicone cup just inboard of the roller. When the arm pulls the roller toward the spine, the top page bulges up into the cup and the pump lifts only that bulge.
+
+%==================================================================
+\section{PCB Design}
+%==================================================================
+
+Jumper wires on the breadboard came loose more than once, and an A4988 can be destroyed if its motor disconnects while powered, so we designed a two-layer, all through-hole Arduino Mega shield in KiCad~\cite{kicad} (Figure~\ref{fig:pcb}). It carries:
+
+\begin{itemize}
+\item \textbf{Two socketed Pololu A4988 carriers}~\cite{a4988,pololu}, with STEP, DIR, ENABLE and MS1--MS3 on Mega pins, 100~\textmu F plus 100~nF within 1~cm of each VMOT pin, and a 10~k$\Omega$ ENABLE pull-up that keeps both drivers off while the Mega boots.
+\item \textbf{Four filtered switch ports}: a 10~k$\Omega$ pull-up, 1~k$\Omega$ series resistor and 100~nF capacitor each ($\tau = 100$~\textmu s, fast enough for our step rates, slow enough to reject motor-cable noise), plus four spare inputs.
+\item \textbf{A pump relay} (SRD-05VDC-SL-C) switching 12~V. Its 71~mA coil is driven by a 2N2222A with 4.3~mA of base current through 1~k$\Omega$; a base pull-down holds the pump off during reset, and flyback diodes sit across the coil and the pump.
+\item \textbf{Power}: a barrel jack brings 12~V to both drivers and the relay; the logic runs from the Mega's USB 5~V. Power traces are 1.0--1.5~mm (IPC-2221, about 3~A at a 10\,$^\circ$C rise), motor current stays in one corner away from the Mega, and the bottom layer is one unbroken ground pour.
+\end{itemize}
+
+\begin{figure}[!htb]
+\centering
+\begin{subfigure}[b]{0.38\textwidth}
+  \includegraphics[width=\textwidth]{pcb-assembled.jpg}
+  \caption{Milled and assembled, drivers out}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.58\textwidth}
+  \includegraphics[width=\textwidth]{pcb-layout.png}
+  \caption{Layout: front copper (red), ground pour (blue)}
+\end{subfigure}
+\caption{The Mega Shield. It extends past the Mega's double-row header to carry the drivers, motor connectors and power input.}
+\label{fig:pcb}
+\end{figure}
+
+%==================================================================
+\section{Fault Tolerance}
+%==================================================================
+
+Our rule was: if the system can't be sure of something, it stops and waits for the operator.
+\begin{itemize}
+\item \textbf{Fail-safe wiring.} Normally closed switches with pull-ups mean a pressed switch, an unplugged connector and a broken wire all read the same way and all stop the axis. Pull-ups and pull-downs keep the motors and pump off while the Mega boots.
+\item \textbf{No moves without homing}, and soft limits refuse any target outside the measured travel. Every Mega reset un-homes both axes.
+\item \textbf{Latched alarms.} A limit switch hit mid-move stops everything, empties the queue, turns the pump off and un-homes the axis until the operator clears it. A \texttt{wrong\_switch} alarm catches swapped switch ports or a reversed motor, and caught both during the build.
+\item \textbf{Safe turn abort.} No page found, a refused move or an abort all end the same way: pump off, slide out, back to rest. The arm never drags a page it isn't sure it holds. An optional \textbf{stall restart} re-homes $\theta$ and returns to rest if the arm drops onto its switch.
+\item \textbf{Stop latch and one owner.} The stop sends a one-character command the Mega handles at once (it also kills the pump); the Jetson then latches it. One screen controls the arm at a time, and a session pauses if no screen or keypad is heard from for 6~s. The camera flags missed and extra turns and holds the session to ask the operator.
+\end{itemize}
+The stop is software only and depends on the app and the USB link; a hardware stop that cuts the 12~V (with a brake, so the arm can't drop) is the first thing we would add.
+
+%==================================================================
+\section{Issues and Testing}
+\label{sec:issues}
+%==================================================================
+
+\textbf{Picking up one page.} A 20~mm cup on a flat page lifted 15 to 20 pages at once, because the paper is porous and the pages pack tightly. When we bulged the top page up first, the same cup lifted exactly one page, which is why the grabber has a roller. Our first cup (a household cup with a hole drilled through it) was hard to mount, and our first roller mount, floating on two rods, bound up; the sprung swing arm replaced it and gave us the touch switch.
+
+\textbf{$\theta$ torque.} The arm is heaviest on the $\theta$ motor at full reach and near level, and the motor skipped steps there and on quick reversals. We limited $\theta$ to 140$^\circ$, lowered its speed and acceleration (tunable live from the app), slowed $\theta$ and its acceleration when the slide is far out, added a right-hand rest pose where the arm holds better, and made the app recover a stall on its own. A fan on the driver helped it run cooler, but the A4988 cannot supply the motor's rated 1.5~A; a higher-current driver or a counterweight is the real fix.
+
+\textbf{Solder joints.} After the new grabber went on, $\theta$ sometimes moved the wrong way: the driver's DIR pin was floating at 1.3~V while the Mega's pin switched cleanly. We first blamed the driver, but a known-good driver did the same; the cause was a broken joint on the shield's $\theta$ socket, and reflowing it fixed it. The pump relay sometimes failed to click off; that was also a bad joint, fixed by reflowing.
+
+\textbf{PCB fabrication.}\label{sec:pcbissues} We milled the shield in-house on the lab LPKF instead of ordering it. A milled board has no plated holes, so parts that sit flat (driver sockets, connectors, relay) never connected to their top traces; we plated the holes with LPKF EasyContac rivets, which needed larger drills and pads and forced us to reroute 47 traces and vias. With no solder mask and only 0.2~mm of ground-pour clearance, solder fillets, rivet flanges and leads shorted several nets to ground; we cleared each net one at a time with a meter. Next time we would use at least 0.8~mm of clearance, or order a masked, plated board.
+
+\textbf{Camera and platform.} Our first camera (a Logitech C260) gave page numbers only 7~px tall, so we wrote a digit reader and whole-number matcher and moved to a 16~MP camera with focus and exposure locked at calibration. The stockroom had too few DRV8825s, so we used A4988s, and the Jetson's old image meant Python~3.6 with only the standard library. The page stacks stayed down in the V cradle, so no hold-down was needed.
+
+\textbf{Testing.} We built the firmware up one step at a time on a breadboard (one motor, two motors, ramps, queued moves, serial, switches), checking each on the bench. The host has a simulated Mega and camera with 139 automated tests, and the camera has a synthetic self-test (position 30/30, corners within 4~px). On the machine, the roller-and-cup grabber picked up exactly one page almost every time, and a turn takes about 20~s from rest to rest, most of it the careful page search and the $\theta$ limits that keep the arm from stalling; all of it is set in software. At the demo we showed the emergency stop, limit alarms on a pressed or unplugged switch, stall recovery, the turn aborting when the book is out of reach, and the camera catching extra or missed turns.
+
+%==================================================================
+\section{Future Improvements}
+%==================================================================
+
+\textbf{From DRV8825 to A4988.} We designed the shield for DRV8825 drivers (up to 2.2~A per coil with cooling), but the stockroom had too few, so we fitted A4988s in the same sockets; the firmware drives either. The A4988 manages about 1~A without heavy cooling, so $\theta$ ran at two thirds of its motor's rated 1.5~A and about two thirds of its 0.42~N$\cdot$m holding torque. That shortfall is behind the 140$^\circ$ limit, the slow $\theta$ moves and the stall recovery; a fan kept the driver cool but could not add current. The socket fault also looked like a dead driver at first.
+
+\textbf{TMC drivers, no limit switches.} We would use Trinamic drivers (TMC2209 for $r$, TMC5160 for $\theta$): current set over UART or SPI instead of a trimpot, quiet StealthChop motion, and StallGuard, which detects a stall from the motor's back-EMF. Homing against the end stops by stall detection would remove the three limit switches, their wiring and posts, and the swapped-port and unplugged-switch faults we guarded against, and the firmware would know about a lost step at once instead of when the arm lands on a switch. StallGuard needs tuning per axis, since $\theta$'s load changes with $r$, and the board needs a revision for the UART and stall lines.
+
+\textbf{A NEMA 23 for $\theta$.} A NEMA 23 gives roughly 1 to 2~N$\cdot$m, three to five times our NEMA 17, at 2.8 to 4~A. With a TMC5160 (or an external driver) and a 24~V supply, $\theta$ could use its full sweep and move faster, which is where most of the 20~s turn goes. It needs a new mount and pinion bore. A closed-loop motor or an encoder on the pivot would go further.
+
+\textbf{Also:} a hardware emergency stop with a brake or counterweight; a fabbed board with plated holes and a solder mask; powering the Mega from the 12~V supply; a vacuum pressure sensor to confirm the grip before the sweep; and the spine arc mode, finished, so the grip follows the page's hinge.
+
+%==================================================================
+\section*{Acknowledgments}
+%==================================================================
+
+We thank Professor Miroslav Pajic and our TAs, Jiwoo Kim and Visrut Sudhakar, for their guidance and feedback throughout the project, and Chris Bingham in the Duke ECE stockroom, who supplied most of our parts.
+
+{\small
+\begin{thebibliography}{9}
+\setlength{\itemsep}{0pt}
+\bibitem{mega} Arduino, ``Arduino Mega 2560 Rev3.'' \url{https://docs.arduino.cc/hardware/mega-2560/}
+\bibitem{j1010} Seeed Studio, ``Getting started with reComputer J1010.'' \url{https://wiki.seeedstudio.com/reComputer_J1010_with_Jetson_getting_start/}
+\bibitem{a4988} Allegro MicroSystems, ``A4988 DMOS Microstepping Driver with Translator and Overcurrent Protection,'' datasheet.
+\bibitem{pololu} Pololu, ``A4988 Stepper Motor Driver Carrier.'' \url{https://www.pololu.com/product/1182}
+\bibitem{gobilda} goBILDA. \url{https://www.gobilda.com}
+\bibitem{kicad} KiCad EDA. \url{https://www.kicad.org}
+\bibitem{opencv} OpenCV. \url{https://opencv.org}
+\bibitem{tesseract} Tesseract OCR. \url{https://github.com/tesseract-ocr/tesseract}
+\end{thebibliography}
+}
+
+\end{document}

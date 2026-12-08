@@ -1,3 +1,31 @@
+# OS and editor
 .DS_Store
+.vscode/
+.claude/
+
+# Python
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.toc
+*.nav
+*.snm
+*.vrb
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+
+# KiCad local state
+*.kicad_prl
+*-backups/
+fp-info-cache
+*.lck
+
+# Raw STEP exports: the zipped copies next to them are committed
+# (the assembly is 102 MB, over GitHub's 100 MB file limit)
+hardware/cad/*.step

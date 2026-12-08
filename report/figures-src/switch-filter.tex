@@ -1,0 +1,16 @@
+\documentclass[border=8pt]{standalone}
+\usepackage[american]{circuitikz}
+\begin{document}
+\begin{circuitikz}[font=\small]
+  % switch side
+  \draw (0,0) node[ground]{} -- (0,0.6)
+        to[ncs, l_={NC switch}, mirror] (0,2.4) coordinate (sw);
+  \draw (sw) -- (0,3) node[left]{J202 pin 1};
+  \draw (0,3) to[short,-*] (1.5,3) coordinate (A);
+  \draw (A) to[R, l_=10\,k$\Omega$] (1.5,5.2) node[above]{+5\,V};
+  \draw (A) to[R, l=1\,k$\Omega$, -*] (4.5,3) coordinate (B);
+  \draw (B) to[C, l_=100\,nF] (4.5,0.6) node[ground]{};
+  \draw (B) -- (6.5,3) node[right]{to Mega pin (D9)};
+  \node[align=left, font=\footnotesize] at (8.0,1.3) {$\tau = RC = 100\,\mu$s\\pressed, unplugged or\\broken wire: reads HIGH};
+\end{circuitikz}
+\end{document}

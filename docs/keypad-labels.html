@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keypad labels</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap">
+<style>
+/* Labels for the page turner's USB number pad. Print at 100% ("actual size"),
+   on sticker paper or plain paper with clear tape over it, and cut on the grey lines. */
+:root { --cap: 12mm; --ink: #1d1a17; --rust: #a12d10; --paper: #ffffff; --cut: #b9b4ad; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f6efe1; color: var(--ink); font-family: "Instrument Serif", Georgia, serif; }
+.page { max-width: 190mm; margin: 0 auto; padding: 12mm 8mm; background: var(--paper); }
+h1 { font-weight: 400; font-size: 26px; color: var(--rust); margin: 0 0 4px; }
+p { margin: 0 0 10px; font-size: 15px; line-height: 1.45; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 14px; font-size: 15px; }
+.controls button { font: inherit; padding: 4px 12px; border: 1px solid var(--ink); background: none; cursor: pointer; min-height: 36px; }
+.controls button.on { background: var(--ink); color: var(--paper); }
+h2 { font-weight: 400; font-size: 18px; color: var(--rust); margin: 14px 0 6px; }
+
+/* the keypad, laid out as it sits on the desk */
+.pad { display: grid; grid-template-columns: repeat(4, var(--cap)); grid-auto-rows: var(--cap); gap: 3mm; }
+.cap { border: 0.2mm dashed var(--cut); display: flex; flex-direction: column; align-items: center; justify-content: center;
+       text-align: center; overflow: hidden; padding: 0.4mm; position: relative; }
+.cap .word { font-size: calc(var(--cap) * 0.19); line-height: 1.02; letter-spacing: -0.01em; }
+.cap .word.big { font-size: calc(var(--cap) * 0.26); }
+.cap .key { position: absolute; top: 0.4mm; left: 0.8mm; font-size: calc(var(--cap) * 0.15); color: #6d665e; }
+.cap .arrow { font-size: calc(var(--cap) * 0.30); line-height: 1; }
+.cap.wide { grid-column: span 2; }
+.cap.tall { grid-row: span 2; }
+.cap.stop { background: var(--rust); color: var(--paper); border-style: solid; border-color: var(--rust); }
+.cap.stop .key { color: #f3d9cf; }
+.cap.release { border: 0.6mm solid var(--rust); color: var(--rust); }
+.cap.blank { color: #9a948c; }
+.sheets { display: flex; flex-wrap: wrap; gap: 8mm; align-items: flex-start; }
+
+/* the card that sits beside the keypad */
+.card { width: 120mm; border: 0.2mm dashed var(--cut); padding: 4mm 5mm; }
+.card h3 { font-weight: 400; font-size: 17px; color: var(--rust); margin: 0 0 2mm; }
+.card dl { display: grid; grid-template-columns: 16mm 1fr; gap: 0.6mm 3mm; margin: 0; font-size: 12.5px; line-height: 1.3; }
+.card dt { font-weight: 400; color: #6d665e; }
+.card dd { margin: 0; }
+.card .warn { margin-top: 2mm; font-size: 11.5px; color: var(--rust); }
+
+@media print {
+  body { background: none; }
+  .page { padding: 0; max-width: none; }
+  .noprint { display: none !important; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1 class="noprint">Keypad labels</h1>
+  <p class="noprint">One label per key, laid out like the keypad. Measure the flat top of one number key, choose the closest size, then print at 100% (actual size, no "fit to page"). Cut on the dashed lines. The small number in each corner is the key the label goes on.</p>
+  <div class="controls noprint">Key top:
+    <button data-cap="11mm">11 mm</button><button data-cap="12mm" class="on">12 mm</button>
+    <button data-cap="13mm">13 mm</button><button data-cap="14mm">14 mm</button><button data-cap="15mm">15 mm</button>
+    <button onclick="window.print()">Print</button>
+  </div>
+
+  <div class="sheets">
+    <div>
+      <h2>Labels</h2>
+      <div class="pad">
+        <div class="cap blank"><span class="key">Num</span><span class="word">not used</span></div>
+        <div class="cap"><span class="key">/</span><span class="word big">HELP</span></div>
+        <div class="cap"><span class="key">*</span><span class="word">FINISH<br>(hold)</span></div>
+        <div class="cap"><span class="key">−</span><span class="word">TIMER</span></div>
+
+        <div class="cap"><span class="key">7</span><span class="word big">BACK</span></div>
+        <div class="cap"><span class="key">8</span><span class="arrow">↑</span></div>
+        <div class="cap"><span class="key">9</span><span class="word big">MENU</span></div>
+        <div class="cap tall"><span class="key">+</span><span class="word big">NEXT<br>PAGE</span></div>
+
+        <div class="cap"><span class="key">4</span><span class="arrow">←</span></div>
+        <div class="cap"><span class="key">5</span><span class="word big">OK</span></div>
+        <div class="cap"><span class="key">6</span><span class="arrow">→</span></div>
+
+        <div class="cap"><span class="key">1</span><span class="word">CAMERA</span></div>
+        <div class="cap"><span class="key">2</span><span class="arrow">↓</span></div>
+        <div class="cap"><span class="key">3</span><span class="word">TURNS</span></div>
+        <div class="cap tall"><span class="key">Enter</span><span class="word">START<br>/<br>PAUSE</span></div>
+
+        <div class="cap wide stop"><span class="key">0</span><span class="word big">STOP</span></div>
+        <div class="cap release"><span class="key">.</span><span class="word">RELEASE<br>(hold)</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Page turner keys</h3>
+      <dl>
+        <dt>0</dt><dd><b style="color: var(--rust); font-weight: 400;">STOP</b>: emergency stop, one press, any screen</dd>
+        <dt>.</dt><dd>RELEASE: hold 2 s to release the stop</dd>
+        <dt>Enter</dt><dd>START / PAUSE: start (settings first), pause, resume</dd>
+        <dt>+</dt><dd>NEXT PAGE: turn the page now</dd>
+        <dt>−</dt><dd>TIMER: timer on or off</dd>
+        <dt>*</dt><dd>FINISH: hold 2 s to finish and save the PDF</dd>
+        <dt>8 2 4 6</dt><dd>Arrows: move, change values (hold to go faster)</dd>
+        <dt>Enter</dt><dd>On a number: type it with the digit keys, Enter saves, * cancels, / deletes. Starting page 0: the camera reads it</dd>
+        <dt>5</dt><dd>OK: select, confirm</dd>
+        <dt>7 / 9</dt><dd>BACK / MENU: machine (home, park, motors), switch test, diagnostics</dd>
+        <dt>1 / 3</dt><dd>CAMERA / recent TURNS</dd>
+        <dt>/</dt><dd>HELP: the key map on screen</dd>
+      </dl>
+      <p class="warn">The stop is software: it needs the Jetson and the USB link working, and it does not cut power.</p>
+    </div>
+  </div>
+</div>
+<script>
+document.querySelectorAll("[data-cap]").forEach(b => b.onclick = () => {
+  document.documentElement.style.setProperty("--cap", b.dataset.cap);
+  document.querySelectorAll("[data-cap]").forEach(x => x.classList.toggle("on", x === b));
+});
+</script>
+</body>
+</html>

@@ -38,7 +38,7 @@ An overhead camera reads the printed page numbers to check that exactly one shee
 
 ## Documentation
 
-- **[Build report](docs/BUILD_REPORT.md)** ([PDF](report/build-report/BuildReport.pdf)): everything needed to build one: the mechanism, the circuits and their maths, the firmware, the software, step-by-step bring-up, test results, and every problem we hit and how we solved it.
+- **[Build report](docs/BUILD_REPORT.md)** ([PDF](report/build-report/BuildReport.pdf)): everything needed to build one: the mechanism, the circuits and their maths, the firmware, the software, step-by-step bring-up, test results, every problem we hit and how we solved it, and what we would improve (TMC drivers without limit switches, a NEMA 23 for θ).
 - **[Course report](report/course/FinalProject.pdf)**: the five-page technical report submitted for ECE 459.
 - **[Operating guide](docs/GUIDE.md)**: installing, starting, calibrating and running the machine.
 - **[Architecture](docs/ARCHITECTURE.md)**: what runs on which device, the pin map and how a command travels.

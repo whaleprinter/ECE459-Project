@@ -863,7 +863,7 @@ This was the longest-running problem.
 
 \end{enumerate}
 
-\textbf{Next time:} a higher-current driver (the firmware already supports a DRV8825 in either socket, \texttt{THETA\_DRIVER}), a counterweight on the arm, or a larger gear reduction.
+\textbf{Next time:} a higher-current driver and a larger motor (Section 12), a counterweight on the arm, or a larger gear reduction.
 
 \subsection{θ moving the wrong way: a bad socket joint}
 
@@ -901,7 +901,7 @@ We planned to order the shield from a fab house but milled it in-house on the la
 
 \begin{itemize}
 
-\item The stockroom did not have enough DRV8825 drivers, so we switched to A4988s, which limited the θ current (11.3). The design document still names the DRV8825 option, and the firmware supports it.
+\item The stockroom did not have enough DRV8825 drivers, so we switched to A4988s, which limited the θ current (11.3, and Section 12.1). The firmware still supports a DRV8825 in either socket.
 
 \item The 9 V buck converter (to run the Mega from 12 V) was designed onto the board but never fitted; the Mega runs from the Jetson's USB.
 
@@ -979,23 +979,69 @@ We expected to need something to hold the page stacks down, because pages near t
 
 A page is a flap hinged at the spine, so ideally the grip should travel on a circle around the spine, not around the arm's pivot. We built an optional ``sweep around the spine'' mode and a \textbf{Find spine} routine (two touch searches give a line along the page). A geometry model using the measured roller offset fit three logged touches to 0.1 mm, but it was reverted when a homing fault was blamed on it (that fault was really the socket in 11.4). The plain θ sweep turned pages reliably, so the arc mode stays off by default.
 
-\section{What we would do next}
+\section{Future improvements}
+
+\subsection{How we ended up on the A4988}
+
+The shield was designed around the \textbf{DRV8825}: it handles more current than the A4988 (about 1.5 A per coil without a heatsink and up to 2.2 A with good cooling) and goes to 1/32 microstepping. When we came to assemble the board, the stockroom did not have enough DRV8825s, so we fitted \textbf{A4988s}, which use the same socket. The firmware sets the microstep pins for either part (\texttt{THETA\_DRIVER}, \texttt{R\_DRIVER}), so the switch cost nothing in software.
+
+It cost us in torque. The A4988 carrier manages about 1 A per coil before it needs heavy cooling. We ran θ at about 1.0 A (V\_ref 0.8 V), two thirds of the 17HE15-1504S's rated 1.5 A, so the motor gave roughly two thirds of its rated 0.42 N·m holding torque. Most of the problems in Section 11.3 come from that: steps skipped near full reach, the 140° sweep limit, the gentle speed and acceleration, the speed cap far out on r, and the stall recovery. The fan we added kept the driver cool, but by then it was clear that the driver could not give the motor more current, and that more torque needed different parts. The socket fault in Section 11.4 also looked like a driver failure at first, and we swapped A4988s before finding the bad joint.
+
+\subsection{TMC drivers and no limit switches}
+
+Next time we would use Trinamic drivers, such as the \textbf{TMC2209} (about 2 A RMS) for r, and the \textbf{TMC5160} for a larger θ motor, which drives external MOSFETs and can supply several amps. They would bring four things:
 
 \begin{itemize}
 
-\item \textbf{A hardware emergency stop} that cuts motor power, with a brake or a counterweight so the arm cannot drop when it does.
+\item \textbf{Current set in software.} Over UART or SPI, the Mega (or the Tuning panel) could set run and hold current, instead of turning a V\_ref pot with a meter. Hold current could drop when the arm rests, and rise only for the hard part of the sweep.
 
-\item \textbf{A stronger θ drive:} a higher-current driver (DRV8825 or a TMC driver), a counterweight, or a bigger reduction. This would also allow faster turns.
+\item \textbf{Sensorless homing (StallGuard).} The driver measures the motor's back-EMF and flags a stall. Homing becomes ``drive slowly into the end stop until the driver reports a stall'', so the \textbf{θ min, θ max and r min switches, their wiring and their printed posts can go.} That also removes a whole class of faults we spent time on: swapped switch ports, unplugged switches reading as pressed, the \texttt{wrong\_switch} and pull-off checks, and parking on the θ max switch (Section 11.8).
 
-\item \textbf{A faster turn.} Most of the 20 s is the search and the conservative θ limits. With more torque, the search could start just above the last touch and run faster.
+\item \textbf{Stall detection while moving.} Today the app only learns that θ stalled when the arm falls onto a switch. With StallGuard the firmware would know the instant a step was lost, stop, and recover before the arm drops.
 
-\item \textbf{An outer r switch} instead of a soft limit.
+\item \textbf{Quieter, smoother motion} (StealthChop and fine microstepping), and CoolStep, which lowers current when the load is light so the motors and driver run cooler.
 
-\item \textbf{A fabbed board} with plated holes and a solder mask.
+\end{itemize}
 
-\item \textbf{Grip confirmation.} The touch switch proves contact, not grip; a pressure sensor on the vacuum line would detect a missed grab before the sweep, not after.
+StallGuard needs tuning: it works best in a band of speeds, and the threshold depends on the load, which on θ changes with r. We would tune it per axis and keep the touch switch on the grabber, which senses the page and is not a limit switch. A board revision is needed: the TMC modules use different configuration pins, and the UART or SPI lines and the DIAG (stall) outputs need routing to the Mega.
 
-\item \textbf{Store the touch height with each capture} and use a sudden jump as a warning.
+\subsection{A NEMA 23 motor for θ}
+
+The θ joint carries the whole arm at up to 193.5 mm reach. The NEMA 17 we used holds 0.42 N·m at 1.5 A. A \textbf{NEMA 23} of similar length gives about 1 to 2 N·m, three to five times more, at 2.8 to 4 A per coil. Through the 13:96 gears that margin would let θ use its full sweep to the switch at about 154°, run faster, and accelerate harder, which is where most of the 20 s turn goes. It needs:
+
+\begin{itemize}
+
+\item A driver that can supply that current: a TMC5160 (above), or an external driver such as a DM542.
+
+\item A 24 V supply for faster stepping (the motor's inductance limits speed at 12 V), with the Mega and logic still powered separately.
+
+\item A new motor mount and a check of the 13T pinion's bore (NEMA 23 shafts are 6.35 or 8 mm, not 5 mm).
+
+\end{itemize}
+
+A \textbf{closed-loop stepper} (a NEMA 23 with a built-in encoder) or an encoder on the θ pivot would go further: the controller corrects lost steps itself, and the app always knows the true angle.
+
+\subsection{Other improvements}
+
+\begin{itemize}
+
+\item \textbf{A hardware emergency stop} that cuts motor power, with a brake or counterweight (or a gas spring) so the arm cannot drop when it does. Today the stop is software only.
+
+\item \textbf{A fabbed board} with plated holes and a solder mask. Most of our electrical faults (Sections 11.4 to 11.6) were joints on the milled board.
+
+\item \textbf{Run the Mega from the 12 V supply} through the buck converter already on the board, so it no longer depends on the Jetson's USB for power.
+
+\item \textbf{A faster turn.} Most of the 20 s is the page search and the conservative θ limits. With more torque the search could start just above the last touch and run at full speed.
+
+\item \textbf{Grip confirmation.} The touch switch proves contact, not grip. A pressure sensor on the vacuum line would catch a missed grab before the sweep, not after.
+
+\item \textbf{Store the touch height with each capture}, and treat a sudden jump as a warning that two pages, or none, were turned.
+
+\item \textbf{The spine arc mode} (Section 11.13), finished and tested, so the grip follows the page's own hinge and pulls less on the binding.
+
+\item \textbf{An updated Jetson image} with a current Python, so the host could use pip packages (pyserial, a web framework, a test runner) instead of only the standard library.
+
+\item \textbf{An enclosure and cable management} for the electronics bay, with strain relief on the motor and switch cables.
 
 \end{itemize}
 

@@ -20,7 +20,7 @@ A LaTeX/PDF version of this report is in [`report/build-report`](../report/build
 9. [Building one from scratch](#9-building-one-from-scratch)
 10. [Testing and results](#10-testing-and-results)
 11. [Problems we hit and how we solved them](#11-problems-we-hit-and-how-we-solved-them)
-12. [What we would do next](#12-what-we-would-do-next)
+12. [Future improvements](#12-future-improvements)
 13. [Repository map](#13-repository-map)
 14. [Acknowledgments and references](#14-acknowledgments-and-references)
 
@@ -541,7 +541,7 @@ This was the longest-running problem.
 6. **Park** brings r in before swinging θ, then puts r out and turns the motors off.
 7. **A fan on the driver.** The θ driver ran hot. We added a fan, then realised the A4988 cannot deliver enough current for this motor and load: the motor is rated 1.5 A, while the A4988 carrier manages only about 1 A per coil without heavy cooling (we ran it at about 1.0 A, a V_ref of 0.8 V). We did not raise the current, and we did not add a counterweight.
 
-**Next time:** a higher-current driver (the firmware already supports a DRV8825 in either socket, `THETA_DRIVER`), a counterweight on the arm, or a larger gear reduction.
+**Next time:** a higher-current driver and a larger motor (Section 12), a counterweight on the arm, or a larger gear reduction.
 
 ### 11.4 θ moving the wrong way: a bad socket joint
 
@@ -569,7 +569,7 @@ We planned to order the shield from a fab house but milled it in-house on the la
 
 ### 11.7 Parts availability and platform constraints
 
-- The stockroom did not have enough DRV8825 drivers, so we switched to A4988s, which limited the θ current (11.3). The design document still names the DRV8825 option, and the firmware supports it.
+- The stockroom did not have enough DRV8825 drivers, so we switched to A4988s, which limited the θ current (11.3, and Section 12.1). The firmware still supports a DRV8825 in either socket.
 - The 9 V buck converter (to run the Mega from 12 V) was designed onto the board but never fitted; the Mega runs from the Jetson's USB.
 - Most parts came from the ECE stockroom, and we kept outside orders to a minimum ($342.42).
 - The Jetson's old software image meant writing everything in Python 3.6 with only the standard library: no pip, no internet.
@@ -616,15 +616,46 @@ A page is a flap hinged at the spine, so ideally the grip should travel on a cir
 
 ---
 
-## 12. What we would do next
+## 12. Future improvements
 
-- **A hardware emergency stop** that cuts motor power, with a brake or a counterweight so the arm cannot drop when it does.
-- **A stronger θ drive:** a higher-current driver (DRV8825 or a TMC driver), a counterweight, or a bigger reduction. This would also allow faster turns.
-- **A faster turn.** Most of the 20 s is the search and the conservative θ limits. With more torque, the search could start just above the last touch and run faster.
-- **An outer r switch** instead of a soft limit.
-- **A fabbed board** with plated holes and a solder mask.
-- **Grip confirmation.** The touch switch proves contact, not grip; a pressure sensor on the vacuum line would detect a missed grab before the sweep, not after.
-- **Store the touch height with each capture** and use a sudden jump as a warning.
+### 12.1 How we ended up on the A4988
+
+The shield was designed around the **DRV8825**: it handles more current than the A4988 (about 1.5 A per coil without a heatsink and up to 2.2 A with good cooling) and goes to 1/32 microstepping. When we came to assemble the board, the stockroom did not have enough DRV8825s, so we fitted **A4988s**, which use the same socket. The firmware sets the microstep pins for either part (`THETA_DRIVER`, `R_DRIVER`), so the switch cost nothing in software.
+
+It cost us in torque. The A4988 carrier manages about 1 A per coil before it needs heavy cooling. We ran θ at about 1.0 A (V_ref 0.8 V), two thirds of the 17HE15-1504S's rated 1.5 A, so the motor gave roughly two thirds of its rated 0.42 N·m holding torque. Most of the problems in Section 11.3 come from that: steps skipped near full reach, the 140° sweep limit, the gentle speed and acceleration, the speed cap far out on r, and the stall recovery. The fan we added kept the driver cool, but by then it was clear that the driver could not give the motor more current, and that more torque needed different parts. The socket fault in Section 11.4 also looked like a driver failure at first, and we swapped A4988s before finding the bad joint.
+
+### 12.2 TMC drivers and no limit switches
+
+Next time we would use Trinamic drivers, such as the **TMC2209** (about 2 A RMS) for r, and the **TMC5160** for a larger θ motor, which drives external MOSFETs and can supply several amps. They would bring four things:
+
+- **Current set in software.** Over UART or SPI, the Mega (or the Tuning panel) could set run and hold current, instead of turning a V_ref pot with a meter. Hold current could drop when the arm rests, and rise only for the hard part of the sweep.
+- **Sensorless homing (StallGuard).** The driver measures the motor's back-EMF and flags a stall. Homing becomes "drive slowly into the end stop until the driver reports a stall", so the **θ min, θ max and r min switches, their wiring and their printed posts can go.** That also removes a whole class of faults we spent time on: swapped switch ports, unplugged switches reading as pressed, the `wrong_switch` and pull-off checks, and parking on the θ max switch (Section 11.8).
+- **Stall detection while moving.** Today the app only learns that θ stalled when the arm falls onto a switch. With StallGuard the firmware would know the instant a step was lost, stop, and recover before the arm drops.
+- **Quieter, smoother motion** (StealthChop and fine microstepping), and CoolStep, which lowers current when the load is light so the motors and driver run cooler.
+
+StallGuard needs tuning: it works best in a band of speeds, and the threshold depends on the load, which on θ changes with r. We would tune it per axis and keep the touch switch on the grabber, which senses the page and is not a limit switch. A board revision is needed: the TMC modules use different configuration pins, and the UART or SPI lines and the DIAG (stall) outputs need routing to the Mega.
+
+### 12.3 A NEMA 23 motor for θ
+
+The θ joint carries the whole arm at up to 193.5 mm reach. The NEMA 17 we used holds 0.42 N·m at 1.5 A. A **NEMA 23** of similar length gives about 1 to 2 N·m, three to five times more, at 2.8 to 4 A per coil. Through the 13:96 gears that margin would let θ use its full sweep to the switch at about 154°, run faster, and accelerate harder, which is where most of the 20 s turn goes. It needs:
+
+- A driver that can supply that current: a TMC5160 (above), or an external driver such as a DM542.
+- A 24 V supply for faster stepping (the motor's inductance limits speed at 12 V), with the Mega and logic still powered separately.
+- A new motor mount and a check of the 13T pinion's bore (NEMA 23 shafts are 6.35 or 8 mm, not 5 mm).
+
+A **closed-loop stepper** (a NEMA 23 with a built-in encoder) or an encoder on the θ pivot would go further: the controller corrects lost steps itself, and the app always knows the true angle.
+
+### 12.4 Other improvements
+
+- **A hardware emergency stop** that cuts motor power, with a brake or counterweight (or a gas spring) so the arm cannot drop when it does. Today the stop is software only.
+- **A fabbed board** with plated holes and a solder mask. Most of our electrical faults (Sections 11.4 to 11.6) were joints on the milled board.
+- **Run the Mega from the 12 V supply** through the buck converter already on the board, so it no longer depends on the Jetson's USB for power.
+- **A faster turn.** Most of the 20 s is the page search and the conservative θ limits. With more torque the search could start just above the last touch and run at full speed.
+- **Grip confirmation.** The touch switch proves contact, not grip. A pressure sensor on the vacuum line would catch a missed grab before the sweep, not after.
+- **Store the touch height with each capture**, and treat a sudden jump as a warning that two pages, or none, were turned.
+- **The spine arc mode** (Section 11.13), finished and tested, so the grip follows the page's own hinge and pulls less on the binding.
+- **An updated Jetson image** with a current Python, so the host could use pip packages (pyserial, a web framework, a test runner) instead of only the standard library.
+- **An enclosure and cable management** for the electronics bay, with strain relief on the motor and switch cables.
 
 ---
 

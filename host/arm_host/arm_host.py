@@ -53,7 +53,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from keypad_ui import KeypadUI
-from page_turn import TurnError, TurnRunner, capped_feed
+from page_turn import TurnError, TurnRunner, capped_feed, rest_pose
 from supervisor import Busy, CamClient, CamError, Supervisor
 
 try:
@@ -96,6 +96,8 @@ RECONNECT_PERIOD_S = 2.0     # how often to look for the Mega again after the li
 STALL_MAX_RESTARTS = 3      # restart on stall gives up after this many in
 STALL_WINDOW_S = 600        # ... this long
 STALL_SWITCH_MARGIN_DEG = 1.0   # holding still, θ min pressing this far past the soft minimum is a stall
+STALL_R_IN_MM = 40.0        # restart on stall pulls r in to this before homing θ: far out, the
+                            # motor can't lift the arm off the switch (2026-12-07: stalled at r 160)
 # ====================================================
 
 BAUD_CONSTANTS = {9600: termios.B9600, 57600: termios.B57600, 115200: termios.B115200}
@@ -1279,14 +1281,25 @@ class UIState:
             link.pump(False)
             link.send("CLEAR")
             link.set_motors(True)
+            # r in first (r stays homed: the alarm only un-homes θ), so θ can lift the arm
+            r_homed = "r" in str(link.status.get("homed", "")).split(",")
+            if r_homed and link.status.get("r", 0.0) > STALL_R_IN_MM + 0.5:
+                self._stall_move(link, None, STALL_R_IN_MM, "pulling r in")
             link.home("T")
             if self.sup.latched:
                 self._stall_note("the emergency stop came on: stopped after homing θ")
                 return
-            before = link.done_count
-            self.turner.go_rest()
-            if not self._stall_wait(lambda: link.done_count != before, 60):
-                raise LinkError("the move back to rest did not finish")
+            # back to rest: θ at the short r, then r out
+            to = rest_pose(self.turner.params)
+            feed = self.turner.params["return_speed"]
+            if r_homed:
+                self._stall_move(link, to[0], min(to[1], STALL_R_IN_MM), "θ to rest", feed)
+                if self.sup.latched:
+                    self._stall_note("the emergency stop came on: stopped on the way back to rest")
+                    return
+                self._stall_move(link, to[0], to[1], "r out to rest", feed)
+            else:
+                self._stall_move(link, to[0], None, "θ to rest (r is not homed, left where it is)", feed)
             self.stall["count"] += 1
             self.stall["last"] = time.strftime("%H:%M:%S")
             self._stall_note("θ stall at %s: θ homed again and the arm is back at rest" % self.stall["last"])
@@ -1295,6 +1308,12 @@ class UIState:
         finally:
             self.stall["recovering"] = False
             self.stall_lock.release()
+
+    def _stall_move(self, link, theta, r, what, feed=None):
+        before = link.done_count
+        link.move(theta, r, feed)
+        if not self._stall_wait(lambda: link.done_count != before, 60):
+            raise LinkError(what + " did not finish")
 
     def _stall_note(self, text):
         self.stall["note"] = text

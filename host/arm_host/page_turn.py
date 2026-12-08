@@ -313,8 +313,8 @@ def problems(p, cfg):
 # often at the far end). Up to FAR_R_FROM_MM a θ move runs at the speed asked
 # for; beyond, the speed is capped, falling in a straight line to
 # FAR_R_FEED_PCT percent at r max.
-FAR_R_FROM_MM = 145.0
-FAR_R_FEED_PCT = 50.0
+FAR_R_FROM_MM = 100.0      # was 145 / 50 %: θ still stalled at r 160 on the left (2026-12-07)
+FAR_R_FEED_PCT = 40.0
 
 
 def far_r_feed_cap(r, r_max):

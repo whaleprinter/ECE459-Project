@@ -178,6 +178,18 @@
 #define THETA_MICROSTEPS   16
 #define R_MICROSTEPS       8       // 1/8: 200 steps/mm (quieter than half step)
 
+// Which driver board sits in each socket: they read MS1/MS2/MS3 (M0/M1/M2 on
+// the DRV8825) differently, so the pins are set to match.
+//   DRV8825: 1 LLL, 2 HLL, 4 LHL, 8 HHL, 16 LLH (HHH would be 1/32)
+// The shield's socket needs no change for a DRV8825: it makes its own logic
+// supply from VMOT, the A4988's VDD pin is its FAULT output (behind a 1.5 k
+// resistor on the carrier, so the shield's +5 V there is harmless), and RESET
+// tied to SLEEP works as on the A4988. Current limit = 2 x Vref (R100).
+#define DRIVER_A4988   0
+#define DRIVER_DRV8825 1
+#define THETA_DRIVER   DRIVER_A4988
+#define R_DRIVER       DRIVER_A4988
+
 // Calibration factors from step 3, 1.0 = trust the design numbers
 #define THETA_CAL_FACTOR 0.9917f   // 2026-10-27: T 90 moved 90.5 to 91 deg, so 90 / 90.75
 #define R_CAL_FACTOR     1.0f      // checked 2026-10-27: R 20 moved exactly 20 mm, the design numbers are right
@@ -304,12 +316,26 @@ float speedUnits[2] = { THETA_SPEED_DEG_S, R_SPEED_MM_S };
 float accelUnits[2] = { THETA_ACCEL_DEG_S2, R_ACCEL_MM_S2 };
 float startUnits[2] = { THETA_START_DEG_S, R_START_MM_S };
 const float touchUnits[2] = { THETA_TOUCH_DEG_S, R_TOUCH_MM_S };
+// theta's acceleration far out on r: full up to THETA_FAR_ACCEL_FROM_MM, then
+// falling in a straight line to THETA_FAR_ACCEL_PCT percent at TEMP_R_MAX_MM.
+// Far out the arm's inertia (and the pull of gravity on the left) is larger,
+// and theta stalled there speeding up or slowing down (2026-12-07, r 160).
+#define THETA_FAR_ACCEL_FROM_MM 100.0f
+#define THETA_FAR_ACCEL_PCT     40.0f
+float thetaAccelShare(float rMm) {
+  if (rMm <= THETA_FAR_ACCEL_FROM_MM) return 1.0f;
+  float share = (rMm - THETA_FAR_ACCEL_FROM_MM) / (TEMP_R_MAX_MM - THETA_FAR_ACCEL_FROM_MM);
+  if (share > 1.0f) share = 1.0f;
+  return 1.0f - share * (1.0f - THETA_FAR_ACCEL_PCT / 100.0f);
+}
 float cornerJumpUnits[2] = { THETA_CORNER_JUMP_DEG_S, R_CORNER_JUMP_MM_S };
 float *const tuneValue[4] = { speedUnits, accelUnits, startUnits, cornerJumpUnits };
 const char *const tuneName[4] = { "speed", "accel", "start", "jump" };
 const float tuneDefault[4][2] = { { THETA_SPEED_DEG_S, R_SPEED_MM_S }, { THETA_ACCEL_DEG_S2, R_ACCEL_MM_S2 },
                                   { THETA_START_DEG_S, R_START_MM_S }, { THETA_CORNER_JUMP_DEG_S, R_CORNER_JUMP_MM_S } };
 const int microsteps[2] = { THETA_MICROSTEPS, R_MICROSTEPS };
+const int driverType[2] = { THETA_DRIVER, R_DRIVER };
+const char *const driverName[2] = { "A4988", "DRV8825" };
 const int msPin[2][3] = { { THETA_MS1_PIN, THETA_MS2_PIN, THETA_MS3_PIN },
                           { R_MS1_PIN, R_MS2_PIN, R_MS3_PIN } };
 
@@ -436,6 +462,11 @@ void setMicrostepPins(int axis) {
   bool level[3] = { m == 2 || m == 8 || m == 16,    // MS1
                     m == 4 || m == 8 || m == 16,    // MS2
                     m == 16 };                       // MS3
+  if (driverType[axis] == DRIVER_DRV8825) {          // M0, M1, M2
+    level[0] = m == 2 || m == 8;
+    level[1] = m == 4 || m == 8;
+    level[2] = m == 16;
+  }
   for (int i = 0; i < 3; i++) {
     if (msPin[axis][i] < 0) continue;
     pinMode(msPin[axis][i], OUTPUT);
@@ -677,10 +708,12 @@ bool queueSteps(long thetaTarget, long rTarget, float feedPct) {
   sg.vNom = feedPct / 100.0f;
   sg.vStart = sg.vNom;
   sg.accel = 1e9f;
+  float rFar = stepsToR(qPos[AXIS_R] > target[AXIS_R] ? qPos[AXIS_R] : target[AXIS_R]);
   for (int a = 0; a < 2; a++) {
     if (d[a] == 0) continue;
     float perSecond = fabs(units[a]) / len;   // how fast this axis goes at full speed, deg/s or mm/s
-    if (accelUnits[a] / perSecond < sg.accel) sg.accel = accelUnits[a] / perSecond;
+    float acc = accelUnits[a] * (a == AXIS_THETA ? thetaAccelShare(rFar) : 1.0f);
+    if (acc / perSecond < sg.accel) sg.accel = acc / perSecond;
     if (startUnits[a] / perSecond < sg.vStart) sg.vStart = startUnits[a] / perSecond;
     sg.c[a] = units[a] / len;
   }
@@ -926,6 +959,10 @@ void printConfig() {
   Serial.print(THETA_TOUCH_DEG_S, 3);
   Serial.print(" r_touch=");
   Serial.print(R_TOUCH_MM_S, 3);
+  Serial.print(" theta_far_accel_from=");
+  Serial.print(THETA_FAR_ACCEL_FROM_MM, 3);
+  Serial.print(" theta_far_accel_pct=");
+  Serial.print(THETA_FAR_ACCEL_PCT, 3);
   for (int k = 0; k < 4; k++) {
     for (int a = 0; a < 2; a++) {
       Serial.print(" ");
@@ -1676,6 +1713,10 @@ void setup() {
   Serial.print(R_STEPS_PER_MM, 2);
   Serial.println(" steps/mm)");
   printConfig();
+  Serial.print("# drivers: theta ");
+  Serial.print(driverName[THETA_DRIVER]);
+  Serial.print(", r ");
+  Serial.println(driverName[R_DRIVER]);
   printSwitches();
   if (limitPressed(0) && limitPressed(1))
     Serial.println("# theta_min and theta_max both read pressed: switches unplugged? SWITCHES OFF ignores them");

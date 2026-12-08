@@ -68,6 +68,22 @@ class Stall(unittest.TestCase):
         self.assertTrue(wait(lambda: abs(self.link.status.get("theta", 0) - 20) < 0.01, 20))
         self.assertEqual(self.link.status.get("homed"), "theta,r")
 
+    def test_far_out_it_pulls_r_in_before_homing_theta(self):
+        """2026-12-07: stalled at r 160, θ could not lift the arm off its switch."""
+        self.state.turner.set_params({"rest_theta": 25, "rest_r": 160})
+        self.go(60, 160)
+        sent, orig = [], self.link.send
+        self.link.send = lambda line, *a, **k: (sent.append(line), orig(line, *a, **k))[1]
+        self.state._on_link_event(self.link, "alarm", "theta_min", True)
+        self.assertTrue(wait(lambda: self.state.stall["count"] == 1 and not self.state.stall["recovering"], 30),
+                        self.state.stall)
+        moves = [l.rsplit(" F ", 1)[0] for l in sent if l.startswith(("T ", "R "))]
+        self.assertEqual(moves, ["R %.3f" % arm_host.STALL_R_IN_MM, "T 25.000 R %.3f" % arm_host.STALL_R_IN_MM,
+                                 "T 25.000 R 160.000"])
+        r_in = next(i for i, l in enumerate(sent) if l.startswith("R "))
+        self.assertLess(r_in, sent.index("HOME_T"))             # r in before θ homes
+        self.assertTrue(wait(lambda: abs(self.link.status.get("r", 0) - 160) < 0.01, 20))
+
     def test_the_switch_next_to_its_min_is_not_a_stall(self):
         self.go(2.5, 50)
         self.state._on_link_event(self.link, "switch", "theta_min", True)

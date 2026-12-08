@@ -239,7 +239,7 @@ With the switches off, only the soft limits protect θ and r, and they are only 
 
 ### Tuning
 
-Current limits: θ 2 to 140°, r 4 to 193.5 mm. A move that swings θ while r is past 145 mm is slowed, down to half speed at r max, because the longer arm is heavier on the θ motor. Top speeds: 30°/s and 40 mm/s. If θ stalls, lower its accel and corner values under **Tuning** and press **Save**. Values are saved on the Mega. **Code values** goes back to the defaults.
+Current limits: θ 2 to 140°, r 4 to 193.5 mm. A move that swings θ while r is past 100 mm is slowed, down to 40% speed at r max, and the Mega lowers θ's acceleration the same way (to 40% at r max), because the longer arm is heavier on the θ motor. (Before 2026-12-07 this started at 145 mm and only slowed the speed; θ still stalled at r 160 on the left.) Top speeds: 30°/s and 40 mm/s. If θ stalls, lower its accel and corner values under **Tuning** and press **Save**. Values are saved on the Mega. **Code values** goes back to the defaults.
 
 ---
 
@@ -416,7 +416,7 @@ The turn starts from its rest pose and goes back to it. Under **rest** on the Tu
 
 ### Restart on stall
 
-On the Arm view under **Stall**. If θ stalls and the arm falls onto the θ min switch, the Mega either raises "ALARM limit theta_min" (during a move) or, holding still, reports the switch pressed while it thinks θ is well away from it. With **Restart on stall** ticked the app then turns the pump off, stops the turn that was running (it is not retried), clears the alarm, turns the motors on, homes θ alone (the arm lies on its home switch, so this is short; r keeps its homing) and goes back to the rest pose. Other moves are refused while it runs. It does nothing while the emergency stop is on, while homing, with the θ motor off, or while a session's page cycle stays busy, and it gives up after 3 stalls in 10 minutes. With it off, a stall only adds a line to the log.
+On the Arm view under **Stall**. If θ stalls and the arm falls onto the θ min switch, the Mega either raises "ALARM limit theta_min" (during a move) or, holding still, reports the switch pressed while it thinks θ is well away from it. With **Restart on stall** ticked the app then turns the pump off, stops the turn that was running (it is not retried), clears the alarm, turns the motors on, pulls r in to 40 mm, homes θ alone (the arm lies on its home switch, so this is short; r keeps its homing), swings θ to the rest θ with r still in, then moves r out to the rest r. r comes in first because far out the θ motor can't lift the arm off the switch: on 2026-12-07 a stall at r 160 mm failed to home θ twice ("switch still pressed after backing off") until r was pulled in. Other moves are refused while it runs. It does nothing while the emergency stop is on, while homing, with the θ motor off, or while a session's page cycle stays busy, and it gives up after 3 stalls in 10 minutes. With it off, a stall only adds a line to the log.
 
 ### Parking
 

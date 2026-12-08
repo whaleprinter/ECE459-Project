@@ -2,7 +2,7 @@
 
 Three computers and one custom board. The Mac is only a screen and a build machine. The Jetson runs the app and the camera. The Mega moves the arm. The Mega Shield carries the motor drivers, the switch ports and the power.
 
-Last updated 2026-11-15: the page turn (touch search, suction) and the pump.
+Last updated 2026-12-08, after the final demo.
 
 ## System diagram
 
@@ -29,10 +29,10 @@ flowchart LR
     DR["A4988 U301 (r)"]
     SW["Switch ports<br/>J202 J203 J302 J303"]
     RELAY["Pump relay K101"]
-    PWR["12 V jack, 9 V buck to Mega VIN"]
+    PWR["12 V jack to VMOT and the relay<br/>(Mega logic powered over USB)"]
   end
 
-  WEBCAM["Logitech C260<br/>overhead camera"]
+  WEBCAM["Arducam 16 MP (IMX298)<br/>overhead camera"]
   HDMI["HDMI display"]
   MT["theta motor<br/>13T pinion, 96T arm gear"]
   MR["r motor<br/>8 mm lead screw"]
@@ -76,7 +76,7 @@ The Jetson has no internet. Everything reaches it over the USB-C cable, which is
 | Process | Source in this repository | Where on the Jetson | Job |
 |---|---|---|---|
 | `python3 arm_host.py ui` | `host/arm_host/arm_host.py`, `supervisor.py`, `page_turn.py`, `web/` | `~/arm/arm_host` | The app. Serves the web pages on port 8000, owns the serial port to the Mega, streams toolpaths, runs the page turn stage by stage (settings in `turn_params.json`), runs the session (turn, capture, repeat), holds the emergency stop latch, counts switch taps for the switch test. |
-| `python3 bookcam.py serve` | `Testing/jetson_vision/*.py` | `~/vision` | The book camera. Finds the book, reads page numbers (Tesseract), builds the session PDF. Listens on `127.0.0.1:8001`; only the app talks to it, so a slow page read can never delay a stop. |
+| `python3 bookcam.py serve` | `vision/*.py` | `~/vision` | The book camera. Finds the book, reads page numbers (Tesseract), builds the session PDF. Listens on `127.0.0.1:8001`; only the app talks to it, so a slow page read can never delay a stop. |
 | `display.sh` (Chromium) | `host/arm_host/display.sh` | `~/arm/arm_host` | Shows the console, view only, on the HDMI display. It cannot control anything. |
 | `flash_mega.sh` (on demand) | `host/arm_host/flash_mega.sh` | `~/arm/arm_host`, avrdude in `~/arm/avrdude` | Stops the app, writes a `.hex` to the Mega, starts the app again. |
 
@@ -101,7 +101,7 @@ The Mega forgets its position on every reset. Opening the serial port resets it,
 
 ### Mega Shield
 
-No code. It carries two socketed A4988 drivers, four filtered switch ports, four spare inputs, the pump relay and the power: 12 V from the barrel jack to the motors, and a 9 V buck to the Mega's VIN. The KiCad project is in `Mega Shield/`.
+No code. It carries two socketed A4988 drivers, four filtered switch ports, four spare inputs, the pump relay and the power: 12 V from the barrel jack to the motor drivers and the pump relay. The Mega and the shield's logic run from 5 V over the Mega's USB link to the Jetson; the 9 V buck footprint (J110 to J113) is on the board but not fitted. The KiCad project is in `hardware/pcb/`.
 
 ## Pin map
 
@@ -159,15 +159,17 @@ The emergency stop sends `!`, which the Mega handles at once (it also turns the 
 | `firmware/j_mega` | The firmware | Mega |
 | `firmware/pcb_test_limit_switches` | Test sketch for a bare shield | Mega |
 | `host/arm_host` | The app, its web pages, start, stop, display and flash scripts | Jetson |
-| `Testing/jetson_vision` | The book camera | Jetson |
-| `Mega Shield` | KiCad project and fabrication files | none |
-| `docs` | The guide and this file | none |
-| `archive/breadboard` | Sketches from the breadboard build, old pins | none |
+| `vision` | The book camera | Jetson |
+| `hardware/pcb` | KiCad project and fabrication files | none |
+| `hardware/cad` | Fusion 360 and STEP models, drawings | none |
+| `hardware/parts` | Parts list and the course purchasing sheet | none |
+| `docs` | The guide, this file, the build report and the images | none |
+| `report` | The course report and the demo plan | none |
+| `archive` | Breadboard sketches, early plans, PCB autosaves, third-party references | none |
 
-## Not built yet
+## Not built
 
 | Item | State |
 |---|---|
-| Page turn tuning | The turn runs (Turn view), but its numbers are defaults, not yet tuned on a real book |
-| Search from the last touch | The search starts where it is set, not just above the last touch |
+| Hardware emergency stop | The stop is software only. A switch that cuts 12 V needs a way to keep the arm from dropping |
 | r outer limit | No switch. The soft maximum is 193.5 mm, measured from the r min switch on 2026-12-04 after the arm was extended about 50 mm |

@@ -4,8 +4,8 @@ Kept for reference. None of these run on the Mega Shield: they use the breadboar
 
 | Folder | What it was |
 |---|---|
-| `step01_move_steps` to `step09_stop_on_switch` | The build plan's steps, one sketch each (`Testing/BUILD_PLAN.md`) |
-| `jetson_track/j1_timer` to `j4_smooth` | The steps that led to `j_mega` (`Testing/JETSON_TRACK.md`) |
+| `step01_move_steps` to `step09_stop_on_switch` | The build plan's steps, one sketch each (`archive/planning/BUILD_PLAN.md`) |
+| `jetson_track/j1_timer` to `j4_smooth` | The steps that led to `j_mega` (`archive/planning/JETSON_TRACK.md`) |
 | `step07_host` | The first Jetson host, for `step07_serial` |
 | the rest | Early motor experiments |
 

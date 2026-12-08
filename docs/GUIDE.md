@@ -7,7 +7,7 @@ Two programs run on the Jetson:
 | Program | Job | Address |
 |---|---|---|
 | `host/arm_host/arm_host.py ui` | Owns the serial port to the Mega, runs the session, serves the app | http://192.168.55.1:8000 |
-| `Testing/jetson_vision/bookcam.py serve` | Camera, page reading, PDFs | http://127.0.0.1:8001, on the Jetson only (the app talks to it; you don't need to open it) |
+| `vision/bookcam.py serve` | Camera, page reading, PDFs | http://127.0.0.1:8001, on the Jetson only (the app talks to it; you don't need to open it) |
 
 They stay separate so a slow page read can never delay the stop.
 
@@ -17,11 +17,11 @@ They stay separate so a slow page read can never delay the stop.
 | Console screen | http://192.168.55.1:8000/console, or **Pop out console** on the main screen |
 | The machine's own display | The console, view only, on the Jetson's HDMI screen (below) |
 
-More detail lives in `host/arm_host/README.md` (arm host) and `Testing/jetson_vision/README.md` (how the page reading works).
+More detail lives in `host/arm_host/README.md` (arm host) and `vision/README.md` (how the page reading works).
 
-**Not built yet.** Read this before relying on the machine:
+**Read this before relying on the machine:**
 
-- The page turn (section 8) is new and not yet tuned on a real book. Until you tick **Use for session turns**, a session runs by hand.
+- Until you tick **Use for session turns** (section 8), a session runs by hand.
 - The emergency stop is software only (section 7).
 
 ---
@@ -159,7 +159,7 @@ There is no password on the app, so the addresses it listens on are its only pro
 The Jetson has Python 3.6 and needs nothing installed. Run these on the Mac, from the repository root.
 
 ```bash
-scp Testing/jetson_vision/*.py lalitha@192.168.55.1:vision/
+scp vision/*.py lalitha@192.168.55.1:vision/
 ```
 
 ```bash
@@ -252,7 +252,7 @@ Do this on the **Camera** view. Pause or finish any session first: calibration i
 **The order matters.** Calibrating resets the exposure to auto, so run the setup check after it, never before.
 
 1. **Set the scene.** Lamp on, book open and flat, whole spread in view, arm parked clear. A dim room gives a bad calibration. Even light from both sides on a matte dark background works best.
-2. **Aim and focus.** Use the live view with **Show overlay** on. Green marks the page block and red the gutter and corners. The C260 has fixed focus. The book should fill as much of the frame as it can, because page numbers are only about 7 px tall.
+2. **Aim and focus.** Use the live view with **Show overlay** on. Green marks the page block and red the gutter and corners. Focus is manual and is swept and locked by **Calibrate book** (step 3). The book should fill as much of the frame as it can, because page numbers are only about 7 px tall.
 3. **Press Calibrate book.** Leave **Orientation** on Auto unless the book really is upside down in the frame. Fill in **Spread width, mm** if you want PDF pages at true size. The camera settles on auto exposure and locks it, and the book's size, shape and search area are learned. A later frame that differs by more than 30%, such as with the arm in view, is rejected.
 4. **Press Run test exposures.** Keep **Use the best settings** ticked. Add a note such as "black felt, two lamps" so runs can be told apart. It takes about a minute and the live view pauses. This replaces auto's exposure with the clearest one that doesn't clip the paper.
 5. **Read the report** (**Last report**). Each check says pass, warn or fail and what to do. The ones that matter most:
@@ -459,11 +459,14 @@ The drawing on the **Arm** view still runs any path you draw (**Run path**), for
 
 ## 11. Versions and rolling back
 
+The repository was reorganized on 2026-12-08: the book camera moved from `Testing/jetson_vision` to `vision`, and the KiCad project from `Mega Shield` to `hardware/pcb`. The old branches and the tag below still use the old paths.
+
 | Name | What it is |
 |---|---|
 | `separate-pages-final` (tag) | The last version with two separate pages, exactly as it ran on the Jetson on 2026-11-04 |
 | `separate-pages` (branch) | The same version, to continue from if you ever want to |
-| `jetson-motion` (branch) | The unified app |
+| `main` (branch) | The final version, after the demo |
+| `jetson-motion` (branch) | Where the unified app was developed; merged into `main` |
 
 The Jetson also keeps the old code in `~/backup_pre_console`.
 

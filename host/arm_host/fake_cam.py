@@ -55,7 +55,7 @@ class Cam:
 def make_handler(cam, image, sessions=None):
     results = None
     if sessions:    # a real sessions folder, for trying the Results view
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Testing", "jetson_vision"))
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "vision"))
         import results
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):

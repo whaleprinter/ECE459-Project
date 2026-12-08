@@ -1,0 +1,58 @@
+Category,Item,Qty,Source,Part number / refs,Unit price (USD),Cost (USD),Bought for the project,Notes,Link
+Pivot and θ drive,"8 mm REX steel axle, 168 mm (with e-clips)",1,goBILDA,2106-4008-1680,7.19,7.19,yes,,https://www.gobilda.com/8mm-rex-shaft-with-e-clip-stainless-steel-168mm-length/
+Pivot and θ drive,"Flanged ball bearing, 8 mm REX ID × 14 mm OD (2-pack)",1,goBILDA,1611-0514-4008,5.99,5.99,yes,,https://www.gobilda.com/1611-series-flanged-ball-bearing-8mm-rex-id-x-14mm-od-5mm-thickness-2-pack/
+Pivot and θ drive,"Set-screw collar, 8 mm REX bore (2-pack)",1,goBILDA,2920-0001-4008,5.99,5.99,yes,,https://www.gobilda.com/2920-series-steel-set-screw-collar-8mm-rex-bore-2-pack/
+Pivot and θ drive,"Hyper Hub, 8 mm REX bore",3,goBILDA,1310-0016-4008,7.99,23.97,yes,Clamp the arm and the 96T gear to the axle,https://www.gobilda.com/1310-series-hyper-hub-8mm-rex-bore/
+Pivot and θ drive,"96-tooth aluminium gear, MOD 0.8, 14 mm bore hub mount",1,goBILDA,2302-0014-0096,15.59,15.59,yes,,https://www.gobilda.com/2302-series-aluminum-mod-0-8-hub-mount-gear-14mm-bore-96-tooth/
+Pivot and θ drive,Hardened steel pinion set for 5 mm D shaft,1,Amazon,YJ-2025-059,14.99,14.99,yes,The 13T pinion is used (13:96 = 1:7.38),https://www.amazon.com/dp/B0FMK3K87P
+Pivot and θ drive,"Low-side U-channel, 5 hole, 144 mm",3,goBILDA,1121-0005-0144,7.99,23.97,yes,Pivot uprights,https://www.gobilda.com/1121-series-low-side-u-channel-5-hole-144mm-length/
+Pivot and θ drive,Quad block pattern mount (43-2),2,goBILDA,1201-0043-0002,6.99,13.98,yes,,https://www.gobilda.com/1201-series-quad-block-pattern-mount-43-2/
+Pivot and θ drive,Quad block pattern mount (43-5),2,goBILDA,1201-0043-0005,6.99,13.98,yes,,https://www.gobilda.com/1201-series-quad-block-pattern-mount-43-5/
+Pivot and θ drive,Face-tapped NEMA 17 stepper mount,1,goBILDA,1700-0016-0017,8.99,8.99,yes,,https://www.gobilda.com/1700-series-face-tapped-stepper-motor-mount-nema-17/
+Pivot and θ drive,"θ stepper: StepperOnline 17HE15-1504S, NEMA 17, 1.5 A",1,Duke ECE stockroom,17HE15-1504S,,,no,Datasheet in archive/third-party,
+Slide (r axis),"MGN12H linear rail with carriage, 300 mm",1,Amazon,AW013-300-B,20.49,20.49,yes,,https://www.amazon.com/dp/B07ZVFFXQZ
+Slide (r axis),"Flanged ball bearing, 8 mm ID × 14 mm OD (2-pack)",1,goBILDA,1611-0514-0008,3.99,3.99,yes,Supports the lead screw's far end,https://www.gobilda.com/1611-series-flanged-ball-bearing-8mm-id-x-14mm-od-5mm-thickness-2-pack/
+Slide (r axis),r stepper: Prusa i3 Z-axis NEMA 17 with integrated Tr8x8 lead screw (8 mm lead),1,Team / lab stock,,,,no,Lead screw is 260 mm in the CAD model,
+Page grabber,Printer paper pickup roller (HP RM1-4426 / RM1-4425),1,Amazon,HPRM1-4426/4425,8.95,8.95,yes,38 mm roller on the sprung swing arm,https://www.amazon.com/dp/B08Z78QHZD
+Page grabber,"20 mm rubber suction cup, threaded stem, spring buffer",1,Amazon,B0FHQQZ7D9,15.99,15.99,yes,Used on the final grabber,https://www.amazon.com/dp/B0FHQQZ7D9
+Page grabber,"15 mm rubber suction cup, threaded stem, spring buffer",1,Amazon,B0FHQNKB5J,15.99,15.99,yes,Tested; kept as a spare,https://www.amazon.com/dp/B0FHQNKB5J
+Page grabber,12 V diaphragm vacuum pump (D2028B),1,Duke ECE stockroom,D2028B,,,no,"One tube to the cup, no valve: the cup vents through the pump when it stops",
+Page grabber,Silicone tubing to suit the pump and cup,1,Duke ECE stockroom,,,,no,,
+Page grabber,Lever microswitch (touch switch on the roller arm),1,Duke ECE stockroom,,,,no,Wired NC to J303,
+Page grabber,Extension spring for the roller swing arm,1,Duke ECE stockroom,,,,no,,
+Structure,PETG filament (Polymaker),1,Amazon,,17.99,17.99,yes,All printed parts; printed on a Bambu Lab X1C,https://www.amazon.com/dp/B0FG3JZ3LG
+Structure,"M4 fastener assortment (screws, nuts, washers)",1,Amazon,,9.99,9.99,yes,,https://www.amazon.com/dp/B0FGV8F6G7
+Structure,"Plywood baseplate, 609.6 × 609.6 × 19.05 mm (24 × 24 × ¾ in)",1,Hardware store,,,,no,,
+Structure,Wood board for the camera mast,1,Hardware store,,,,no,,
+Structure,"Clear acrylic sheet, laser cut: book platform (581.9 × 350 mm, bent into a V) and the two arm plates",1,Duke Co-Lab / lab stock,,,,no,,
+Structure,Heat-set threaded inserts (boom end face),as needed,Duke ECE stockroom,,,,no,,
+Structure,"Lowe's purchase (entry reads ""DNO"" on the course sheet)",1,Lowe's,,18.24,18.24,yes,[TBD: confirm what this was],
+Sensors,"Lever microswitch, NC (θ min, θ max, r min)",3,Duke ECE stockroom,,,,no,Mounted on printed posts; normally closed to GND,
+Sensors,Arducam 16 MP IMX298 USB autofocus camera,1,Amazon,B0522,58.99,58.99,yes,"UVC, MJPEG 4656×3496 at 10 fps; focus set manually",https://www.amazon.com/dp/B0DBTK235K
+Electronics,Seeed reComputer J1010 (Jetson Nano 4 GB),1,Course kit,,,,no,"Ubuntu 18.04, Python 3.6",
+Electronics,Arduino Mega 2560 Rev3,1,Course kit,,,,no,,
+Electronics,Pololu A4988 stepper driver carrier,2,Duke ECE stockroom,Pololu 1182,,,no,θ about 1.0 A (Vref 0.8 V on R100 sense resistors),
+Electronics,"A4988 driver modules, 5-pack (spares)",1,Amazon,3-01-0108-5pcs,10.19,10.19,yes,,https://www.amazon.com/dp/B07BND65C8
+Electronics,"12 V, 3 A centre-positive power supply, 5.5 mm barrel",1,Duke ECE stockroom,,,,no,,
+Electronics,Small fan over the θ driver,1,Duke ECE stockroom,,,,no,Added after the θ driver ran hot,
+Electronics,"HDMI display, 1024 × 768",1,Lab stock,,,,no,,
+Electronics,USB numeric keypad (SIGMACHIP 1c4f:0002),1,Amazon,8541661237,7.99,7.99,yes,Runs the machine without the laptop,https://www.amazon.com/dp/B01M4NH7F9
+Electronics,JST-XH connector kit (560 pcs),1,Amazon,F-045-560PCS,9.99,9.99,yes,,https://www.amazon.com/dp/B09ZTWCZ3K
+Electronics,Pre-crimped JST-XH leads,1,Amazon,B0CLDC23ZJ,8.99,8.99,yes,,https://www.amazon.com/dp/B0CLDC23ZJ
+Electronics,USB-A to USB-B cable (Jetson to Mega),1,Duke ECE stockroom,,,,no,,
+Electronics,USB-C cable (laptop to Jetson network link),1,Duke ECE stockroom,,,,no,,
+Mega Shield PCB,"Double-sided FR-4, 1.6 mm, 1 oz copper (milled on the LPKF)",1,Duke ECE stockroom,,,,no,,
+Mega Shield PCB,"LPKF EasyContac rivets, 1.0 mm (through-hole plating)",as needed,Duke ECE stockroom,,,,no,One per hole that needs a top-side joint,
+Mega Shield PCB,Pololu A4988 carrier sockets: 1×8 female headers,4,Duke ECE stockroom,"U201, U301",,,no,,
+Mega Shield PCB,"Female headers to stack on the Mega (1×8 ×5, 1×10, 2×18)",7,Duke ECE stockroom,J101–J107,,,no,Or long-pin stacking headers,
+Mega Shield PCB,JST-XH 4-pin vertical (B4B-XH-A),2,Duke ECE stockroom,"J201, J301",,,no,Motors,
+Mega Shield PCB,JST-XH 2-pin vertical (B2B-XH-A),9,Duke ECE stockroom,"J109, J114–J117, J202, J203, J302, J303",,,no,"Pump, switches, spares",
+Mega Shield PCB,"Barrel jack, 5.5 mm, horizontal",1,Duke ECE stockroom,J108,,,no,,
+Mega Shield PCB,"Relay SRD-05VDC-SL-C, 5 V coil, SPDT",1,Duke ECE stockroom,K101,,,no,,
+Mega Shield PCB,"2N2222A NPN transistor, TO-92",1,Duke ECE stockroom,Q101,,,no,Drawn as PN2222A: check the pin order,
+Mega Shield PCB,1N4001 diode,2,Duke ECE stockroom,"D101, D102",,,no,Pump and coil flyback,
+Mega Shield PCB,"Resistor 1 kΩ, ¼ W",5,Duke ECE stockroom,"R101, R202, R203, R302, R303",,,no,,
+Mega Shield PCB,"Resistor 10 kΩ, ¼ W",7,Duke ECE stockroom,"R102, R201, R204, R205, R301, R304, R305",,,no,,
+Mega Shield PCB,"Capacitor 100 µF, 50 V electrolytic, 8 mm",2,Duke ECE stockroom,"C201, C301",,,no,,
+Mega Shield PCB,Capacitor 100 nF ceramic disc,6,Duke ECE stockroom,"C202–C204, C302–C304",,,no,,
+Mega Shield PCB,D-SUN 3 A buck module (footprint J110–J113),0,Duke ECE stockroom,J110–J113,,,no,Not fitted in the final build,

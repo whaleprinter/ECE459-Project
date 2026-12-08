@@ -1,0 +1,49 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{xcolor}
+\definecolor{dukeBlue}{rgb}{0.0, 0.0, 0.61}
+\definecolor{dukeRoyalBlue}{rgb}{0, 0.32549, 0.60784}
+\definecolor{dukeCopper}{rgb}{0.87451, 0.61569, 0.22353}
+\begin{document}
+\begin{tikzpicture}[
+  font=\footnotesize,
+  blk/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, line width=0.6pt},
+  comp/.style={blk, draw=dukeBlue, fill=dukeBlue!6},
+  mcu/.style={blk, draw=dukeRoyalBlue, fill=dukeRoyalBlue!8},
+  hw/.style={blk, draw=dukeCopper, fill=dukeCopper!10},
+  pw/.style={blk, draw=red!60!black, fill=red!5},
+  arr/.style={-{Stealth[length=4pt]}, line width=0.6pt},
+  bi/.style={{Stealth[length=4pt]}-{Stealth[length=4pt]}, line width=0.6pt},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1pt}
+]
+\node[comp, minimum width=5.4cm, minimum height=2.3cm] (jet) {\textbf{Jetson reComputer J1010}\\web app, page-turn sequencer,\\stop latch, session, book camera};
+\node[comp, left=1.9cm of jet, minimum width=2.6cm] (mac) {\textbf{Operator laptop}\\browser};
+\node[hw, right=1.4cm of jet, minimum width=2.6cm] (cam) {\textbf{USB camera}\\overhead};
+\node[hw, above=0.15cm of cam, minimum width=2.6cm] (hdmi) {\textbf{HDMI display}\\console view};
+\node[hw, below=0.15cm of cam, minimum width=2.6cm] (keys) {\textbf{USB keypad}\\remapped keys};
+\node[mcu, below=1.3cm of jet, minimum width=5.4cm] (mega) {\textbf{Arduino Mega 2560}\\25 kHz step timer, 31-move planner,\\homing, limits, page search, pump};
+\node[hw, below left=1.1cm and -1.2cm of mega, minimum width=2.6cm] (drv) {\textbf{2$\times$ A4988}\\on the Mega Shield};
+\node[hw, below right=1.1cm and -1.2cm of mega, minimum width=2.6cm] (sw) {\textbf{Switches}\\$\theta$ min, $\theta$ max,\\$r$ min, roller arm};
+\node[hw, below=0.5cm of drv, xshift=-1.6cm] (mt) {\textbf{$\theta$ stepper}\\13T:96T gears};
+\node[hw, below=0.5cm of drv, xshift=1.6cm] (mr) {\textbf{$r$ stepper}\\8 mm lead screw};
+\node[hw, right=1.3cm of sw] (relay) {\textbf{Relay K101}\\on the shield};
+\node[hw, below=0.7cm of relay] (pump) {\textbf{Vacuum pump}\\12 V D2028B};
+\node[pw, below=1.0cm of sw, xshift=-0.5cm] (psu) {\textbf{12 V supply}\\barrel jack};
+
+\draw[bi] (mac) -- node[lbl, above, align=center]{HTTP over\\USB-C} (jet);
+\draw[arr] (jet.east |- hdmi) -- node[lbl, above]{HDMI} (hdmi);
+\draw[arr] (cam) -- node[lbl, above]{USB} (jet.east |- cam);
+\draw[arr] (keys) -- node[lbl, above]{USB} (jet.east |- keys);
+\draw[bi] (jet) -- node[lbl, right, align=left]{USB: serial (115\,200 baud)\\and 5 V power to the Mega} (mega);
+\draw[arr] (mega) -- node[lbl, left, pos=0.4]{STEP, DIR, EN, MS1--3} (drv);
+\draw[arr] (sw) -- node[lbl, right, pos=0.4]{GPIO (RC filtered)} (mega);
+\draw[arr] (mega.east) -| node[lbl, above, pos=0.25]{D4} (relay.north);
+\draw[arr] (drv) -- (mt);
+\draw[arr] (drv) -- (mr);
+\draw[arr, red!60!black] (psu.west) -- ++(-1.0,0) |- node[lbl, pos=0.75, above, text=red!60!black]{12 V VMOT} (drv.east);
+\coordinate (pmid) at ($(sw.east)!0.5!(relay.west)$);
+\draw[arr, red!60!black] (psu.east) -| node[lbl, pos=0.25, below, text=red!60!black]{12 V} (pmid) -- (relay.west);
+\draw[arr, red!60!black] (relay) -- node[lbl, right, text=red!60!black]{switched 12 V} (pump);
+\end{tikzpicture}
+\end{document}
